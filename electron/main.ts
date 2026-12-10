@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, shell, dialog, clipboard, nativeImage, scr
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { execFile, execFileSync } from 'node:child_process'
+import { createNewFile } from './newFileContent'
 
 interface AppInfo {
   name: string
@@ -830,13 +831,9 @@ ipcMain.handle('fs:compress', wrap(async (paths: string[]) => {
   })
 }))
 
-// 新建指定类型的空文件
-ipcMain.handle('fs:newFile', wrap((parent: string, name: string, kind: 'txt' | 'md' | 'empty') => {
-  const finalName = kind === 'empty' ? name : (name.includes('.') ? name : `${name}.${kind}`)
-  const target = path.join(parent, finalName)
-  if (fs.existsSync(target)) throw new Error('同名文件已存在')
-  fs.writeFileSync(target, '', 'utf8')
-  return target
+// 新建指定类型的文件（Office 文档会生成合法格式）
+ipcMain.handle('fs:newFile', wrap((parent: string, name: string, kind: string) => {
+  return createNewFile(parent, name, kind)
 }))
 
 // 详细属性（大小、时间、权限等）

@@ -407,7 +407,7 @@ export default function App() {
         case 'rename': if (target) setDialog({ type: 'rename', entry: target }); break
         case 'delete': doDelete(target ? [target] : selectedEntries); break
         case 'newFolder': setDialog({ type: 'newFolder' }); break
-        case 'newFile': setDialog({ type: 'newFile', kind: payload as 'txt' | 'md' | 'empty' }); break
+        case 'newFile': setDialog({ type: 'newFile', kind: payload as string }); break
         case 'selectAll': handleSelectAll(); break
         case 'sort': {
           const keys: SortKey[] = ['name', 'mtime', 'type', 'size']
@@ -501,6 +501,9 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // 对话框打开时，键盘交由对话框自身处理（输入、退格、回车、Esc），
+      // 否则在输入框里按退格会误触发“删除选中文件”、按回车会误触发“打开”。
+      if (dialog) return
       const meta = e.metaKey || e.ctrlKey
       if (meta && e.key === 'ArrowLeft') { e.preventDefault(); goBack() }
       else if (meta && e.key === 'ArrowRight') { e.preventDefault(); goForward() }
@@ -520,7 +523,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [goBack, goForward, goUp, refresh, handleSelectAll, doCopy, doPaste, doDelete, selectedEntries, openEntry, patchTab, activeTabId])
+  }, [dialog, goBack, goForward, goUp, refresh, handleSelectAll, doCopy, doPaste, doDelete, selectedEntries, openEntry, patchTab, activeTabId])
 
   const currentDrive = useMemo(() => {
     if (path === THIS_PC) return drives[0] || null

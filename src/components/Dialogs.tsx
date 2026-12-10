@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { FolderPlus, Pencil, Trash2, Info, X, AlertTriangle, FileText } from 'lucide-react'
 import type { DialogState } from '../types'
 import { formatBytes, formatDate } from '../utils'
+import { defaultNameFor, findNewFileType } from '../newFileTypes'
 
 interface Props {
   dialog: DialogState
@@ -17,7 +18,7 @@ export default function Dialogs({ dialog, onClose, onConfirm, appVersion }: Prop
   useEffect(() => {
     if (!dialog) return
     if (dialog.type === 'newFolder') setValue('新建文件夹')
-    else if (dialog.type === 'newFile') setValue(dialog.kind === 'txt' ? '新建文本文档' : dialog.kind === 'md' ? '新建文档' : '新建文件')
+    else if (dialog.type === 'newFile') setValue(defaultNameFor(dialog.kind))
     else if (dialog.type === 'rename') setValue(dialog.entry.name)
     else setValue('')
     setTimeout(() => inputRef.current?.select(), 40)
@@ -56,7 +57,7 @@ export default function Dialogs({ dialog, onClose, onConfirm, appVersion }: Prop
           )}
           {dialog.type === 'newFile' && (
             <>
-              <p>请输入新文件的名称（类型：{dialog.kind === 'txt' ? '文本文档 .txt' : dialog.kind === 'md' ? 'Markdown .md' : '空文件'}）：</p>
+              <p>请输入新文件的名称（类型：{(() => { const t = findNewFileType(dialog.kind); return t ? `${t.label} ${t.ext}` : '文件' })()}）：</p>
               <input ref={inputRef} value={value} onChange={(e) => setValue(e.target.value)} />
             </>
           )}

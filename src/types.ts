@@ -65,7 +65,7 @@ export type FileStat = {
 
 export type DialogState =
   | { type: 'newFolder' }
-  | { type: 'newFile'; kind: 'txt' | 'md' | 'empty' }
+  | { type: 'newFile'; kind: string }
   | { type: 'rename'; entry: FileEntry }
   | { type: 'delete'; entries: FileEntry[] }
   | { type: 'props'; stat: FileStat }
@@ -132,7 +132,7 @@ declare global {
         openWith(p: string, appName: string): Promise<boolean>
         openTerminal(p: string): Promise<boolean>
         compress(paths: string[]): Promise<string>
-        newFile(parent: string, name: string, kind: 'txt' | 'md' | 'empty'): Promise<string>
+        newFile(parent: string, name: string, kind: string): Promise<string>
         stat(p: string): Promise<{ path: string; name: string; size: number; isDirectory: boolean; created: number; modified: number }>
         preview(p: string, ext: string): Promise<{ kind: 'none' | 'toolarge' | 'image' | 'text' | 'pdf'; data?: string }>
       }

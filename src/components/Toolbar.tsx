@@ -6,6 +6,7 @@ import {
   Grid2x2, Grid3x3, Rows3, AlignJustify, StretchHorizontal, Table2,
 } from 'lucide-react'
 import type { ViewMode, SortKey } from '../types'
+import { NEW_FILE_TYPES, NEW_FILE_GROUPS } from '../newFileTypes'
 
 interface Props {
   hasSelection: boolean
@@ -19,7 +20,7 @@ interface Props {
   detailsPane: boolean
   previewPane: boolean
   onNewFolder: () => void
-  onNewFile: (kind: 'txt' | 'md' | 'empty') => void
+  onNewFile: (kind: string) => void
   onCut: () => void
   onCopy: () => void
   onPaste: () => void
@@ -113,12 +114,24 @@ export default function Toolbar(p: Props) {
           <ChevronDown size={14} />
         </button>
         {newOpen && (
-          <div className="tb-dropdown new-dropdown">
+          <div className="tb-dropdown new-dropdown new-dropdown-full">
             <button onClick={() => { p.onNewFolder(); closeAll() }}><FolderPlus size={15} /> 文件夹</button>
             <div className="tb-sep" />
-            <button onClick={() => { p.onNewFile('txt'); closeAll() }}><FileText size={15} /> 文本文档 <em>.txt</em></button>
-            <button onClick={() => { p.onNewFile('md'); closeAll() }}><FileCode2 size={15} /> Markdown 文档 <em>.md</em></button>
-            <button onClick={() => { p.onNewFile('empty'); closeAll() }}><FileText size={15} /> 空文件</button>
+            <div className="new-type-scroll">
+              {NEW_FILE_GROUPS.map((group) => (
+                <div key={group} className="new-type-group">
+                  <div className="new-type-head">{group}</div>
+                  {NEW_FILE_TYPES.filter((t) => t.group === group).map((t) => {
+                    const Icon = t.icon
+                    return (
+                      <button key={t.kind} onClick={() => { p.onNewFile(t.kind); closeAll() }}>
+                        <Icon size={15} /> {t.label} {t.ext && <em>{t.ext}</em>}
+                      </button>
+                    )
+                  })}
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>

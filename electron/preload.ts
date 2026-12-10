@@ -119,7 +119,7 @@ const api = {
     openWith: (p: string, appName: string) => call<boolean>('fs:openWithApp', p, appName),
     openTerminal: (p: string) => call<boolean>('fs:openTerminal', p),
     compress: (paths: string[]) => call<string>('fs:compress', paths),
-    newFile: (parent: string, name: string, kind: 'txt' | 'md' | 'empty') => call<string>('fs:newFile', parent, name, kind),
+    newFile: (parent: string, name: string, kind: string) => call<string>('fs:newFile', parent, name, kind),
     stat: (p: string) => call<FileStat>('fs:stat', p),
     preview: (p: string, ext: string) => call<{ kind: string; data?: string }>('fs:preview', p, ext),
   },

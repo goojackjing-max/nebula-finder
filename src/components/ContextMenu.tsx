@@ -6,6 +6,7 @@ import {
   Folder, ChevronRight, Mail, MessageSquare, FileCode2,
 } from 'lucide-react'
 import type { ContextMenuState, ViewMode } from '../types'
+import { NEW_FILE_TYPES, NEW_FILE_GROUPS } from '../newFileTypes'
 
 interface AppInfo { name: string; path: string; bundleId: string }
 
@@ -204,9 +205,21 @@ export default function ContextMenu({ state, canPaste, apps, favorites, onAction
         <>
           <button className="ctx-sub-item" onClick={() => run('newFolder')}><Folder size={15} /> 文件夹</button>
           <div className="ctx-sep" />
-          <button className="ctx-sub-item" onClick={() => run('newFile', 'txt')}><FileText size={15} /> 文本文档 <span className="ctx-sub-ext">.txt</span></button>
-          <button className="ctx-sub-item" onClick={() => run('newFile', 'md')}><FileCode2 size={15} /> Markdown 文档 <span className="ctx-sub-ext">.md</span></button>
-          <button className="ctx-sub-item" onClick={() => run('newFile', 'empty')}><FileText size={15} /> 空文件</button>
+          <div className="ctx-sub-scroll">
+            {NEW_FILE_GROUPS.map((group) => (
+              <div key={group} className="new-type-group">
+                <div className="ctx-group-head">{group}</div>
+                {NEW_FILE_TYPES.filter((t) => t.group === group).map((t) => {
+                  const Icon = t.icon
+                  return (
+                    <button key={t.kind} className="ctx-sub-item" onClick={() => run('newFile', t.kind)}>
+                      <Icon size={15} /> <span>{t.label}</span> {t.ext && <span className="ctx-sub-ext">{t.ext}</span>}
+                    </button>
+                  )
+                })}
+              </div>
+            ))}
+          </div>
         </>
       )
     } else if (sub === 'sort') {

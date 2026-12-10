@@ -264,6 +264,16 @@ input { font-family: inherit; outline: none; }
 .view-dropdown { min-width: 200px; }
 .sort-dropdown { left: auto; right: 0; }
 
+/* 新建文件完整菜单：分组 + 滚动（对齐 Windows「新建」子菜单） */
+.new-dropdown-full { min-width: 236px; }
+.new-type-scroll, .ctx-sub-scroll .new-type-group { scrollbar-width: thin; }
+.new-type-scroll { max-height: min(560px, calc(100vh - 140px)); overflow-y: auto; }
+.new-type-head, .ctx-group-head {
+  padding: 6px 10px 3px; font-size: 10px; font-weight: 700; letter-spacing: .03em;
+  color: #94a3b8; user-select: none;
+}
+.ctx-group-head { padding-left: 6px; }
+
 /* ---------------- Address bar ---------------- */
 .addressbar {
   height: 42px; min-height: 42px;
