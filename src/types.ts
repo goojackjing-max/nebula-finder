@@ -1,0 +1,143 @@
+export interface DriveInfo {
+  id: string
+  name: string
+  path: string
+  total: number
+  used: number
+  free: number
+  kind: 'system' | 'volume' | 'network'
+  ejectable: boolean
+}
+
+export interface FileEntry {
+  name: string
+  path: string
+  isDirectory: boolean
+  isSymlink: boolean
+  size: number
+  mtime: number
+  ext: string
+}
+
+export interface Locations {
+  home: string
+  desktop: string
+  documents: string
+  downloads: string
+  pictures: string
+  music: string
+  videos: string
+  trash: string
+  applications: string
+}
+
+/* Windows 11 资源管理器的八种视图 */
+export type ViewMode =
+  | 'xlarge'    // 超大图标
+  | 'large'     // 大图标
+  | 'medium'    // 中等图标
+  | 'small'     // 小图标
+  | 'list'      // 列表
+  | 'details'   // 详细信息
+  | 'tiles'     // 平铺
+  | 'content'   // 内容
+export type SortKey = 'name' | 'mtime' | 'type' | 'size'
+
+export interface ClipboardState {
+  paths: string[]
+  mode: 'copy' | 'move'
+}
+
+export interface ContextMenuState {
+  x: number
+  y: number
+  entry: FileEntry | null
+}
+
+export type FileStat = {
+  path: string
+  name: string
+  size: number
+  isDirectory: boolean
+  created: number
+  modified: number
+}
+
+export type DialogState =
+  | { type: 'newFolder' }
+  | { type: 'newFile'; kind: 'txt' | 'md' | 'empty' }
+  | { type: 'rename'; entry: FileEntry }
+  | { type: 'delete'; entries: FileEntry[] }
+  | { type: 'props'; stat: FileStat }
+  | { type: 'about' }
+  | null
+
+export interface ToastState {
+  id: number
+  message: string
+  kind: 'success' | 'error' | 'info'
+}
+
+export interface FinderStatus {
+  volume: string
+  folder: string
+  /** 其他 App 的“在访达中显示”实际打开的程序 */
+  fileViewer: string
+  /** 系统文件查看器兼容设置是否已开启 */
+  fileViewerEnabled: boolean
+  fileViewerCanRestore: boolean
+  /** macOS 27+ 的“显示简介”不再提供普通文件夹“打开方式” */
+  folderHandlerSupported: boolean
+  macOSVersion: string
+  autostart: boolean
+  appBundle: string
+}
+
+declare global {
+  interface Window {
+    nebula: {
+      onOpenPaths(cb: (paths: string[]) => void): () => void
+      onVolumesChanged(cb: () => void): () => void
+      window: {
+        minimize(): Promise<void>
+        maximize(): Promise<void>
+        close(): Promise<void>
+        isMaximized(): Promise<boolean>
+      }
+      system: {
+        readClipboard(): Promise<string>
+        writeClipboard(text: string): Promise<boolean>
+        apps(): Promise<{ name: string; path: string; bundleId: string }[]>
+        drives(): Promise<DriveInfo[]>
+        eject(path: string): Promise<boolean>
+        locations(): Promise<Locations>
+        finderStatus(): Promise<FinderStatus>
+        adoptFinder(): Promise<{ output: string; status: FinderStatus }>
+        restoreFinder(): Promise<{ output: string; status: FinderStatus }>
+        setFinderAutostart(enabled: boolean): Promise<boolean>
+        info(): Promise<{ version: string; platform: string; arch: string }>
+      }
+      fs: {
+        list(dir: string, showHidden?: boolean): Promise<FileEntry[]>
+        exists(p: string): Promise<boolean>
+        shortcut(p: string): Promise<string>
+        mkdir(parent: string, name: string): Promise<string>
+        rename(oldPath: string, newName: string): Promise<string>
+        trash(paths: string[]): Promise<boolean>
+        copy(sources: string[], destDir: string): Promise<boolean>
+        move(sources: string[], destDir: string): Promise<boolean>
+        open(p: string): Promise<boolean>
+        reveal(p: string): Promise<boolean>
+        chooseFolder(): Promise<string | null>
+        openWith(p: string, appName: string): Promise<boolean>
+        openTerminal(p: string): Promise<boolean>
+        compress(paths: string[]): Promise<string>
+        newFile(parent: string, name: string, kind: 'txt' | 'md' | 'empty'): Promise<string>
+        stat(p: string): Promise<{ path: string; name: string; size: number; isDirectory: boolean; created: number; modified: number }>
+        preview(p: string, ext: string): Promise<{ kind: 'none' | 'toolarge' | 'image' | 'text' | 'pdf'; data?: string }>
+      }
+    }
+  }
+}
+
+export const THIS_PC = '__this_pc__'

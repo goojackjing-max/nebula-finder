@@ -1,0 +1,15 @@
+# 依赖与构建产物
+node_modules/
+dist/
+dist-electron/
+NebulaFinder.app/
+release/
+
+# macOS 与编辑器
+.DS_Store
+*.log
+.idea/
+.vscode/
+
+# 本机偏好缓存
+*.local

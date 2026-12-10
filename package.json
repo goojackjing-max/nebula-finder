@@ -1,0 +1,97 @@
+{
+  "name": "nebula-finder",
+  "version": "1.0.0",
+  "description": "星云文件管理器 - 类 Windows 资源管理器风格的 macOS 文件管理器，带磁盘容量图示",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev": "concurrently -k -n WEB,ELECTRON -c cyan,magenta \"vite\" \"wait-on tcp:5173 && cross-env NODE_ENV=development electron .\"",
+    "build:main": "tsc -p tsconfig.main.json",
+    "build:renderer": "vite build",
+    "build": "npm run build:main && npm run build:renderer",
+    "start": "electron .",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "package": "npm run build && electron-builder --mac --x64 --arm64",
+    "package:arm64": "npm run build && electron-builder --mac --arm64",
+    "package:x64": "npm run build && electron-builder --mac --x64"
+  },
+  "build": {
+    "appId": "com.nebula.finder",
+    "productName": "星云文件",
+    "copyright": "Copyright © Neo",
+    "asar": true,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "assets/nebula.icns",
+        "to": "nebula.icns"
+      }
+    ],
+    "electronDist": "node_modules/electron/dist",
+    "mac": {
+      "icon": "assets/nebula.icns",
+      "category": "public.app-category.utilities",
+      "target": [
+        { "target": "dmg", "arch": ["x64", "arm64"] },
+        { "target": "zip", "arch": ["x64", "arm64"] }
+      ],
+      "identity": null,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "extendInfo": {
+        "CFBundleDisplayName": "星云文件",
+        "CFBundleName": "星云文件",
+        "NSHighResolutionCapable": true,
+        "LSDocumentTypeConformsTo": [],
+        "CFBundleDocumentTypes": [
+          {
+            "CFBundleTypeName": "文件夹",
+            "CFBundleTypeRole": "Viewer",
+            "LSHandlerRank": "Alternate",
+            "LSItemContentTypes": ["public.folder", "com.apple.folder"]
+          },
+          {
+            "CFBundleTypeName": "磁盘宗卷",
+            "CFBundleTypeRole": "Viewer",
+            "LSHandlerRank": "Alternate",
+            "LSItemContentTypes": ["public.volume", "com.apple.volume"]
+          }
+        ]
+      }
+    },
+    "dmg": {
+      "contents": [
+        { "x": 130, "y": 220 },
+        { "x": 410, "y": 220, "type": "link", "path": "/Applications" }
+      ],
+      "window": { "width": 540, "height": 380 }
+    }
+  },
+  "author": "Neo",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.0",
+    "cross-env": "^7.0.3",
+    "electron": "^33.2.0",
+    "electron-builder": "^26.18.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5",
+    "wait-on": "^8.0.1"
+  },
+  "dependencies": {
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  }
+}
