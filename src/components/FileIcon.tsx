@@ -1,4 +1,4 @@
-import { useId } from 'react'
+import { useEffect, useId, useState } from 'react'
 import {
   FileText, FileImage, FileVideo2, FileAudio2, FileArchive, FileCode2,
   FileSpreadsheet, FileType2, File as FileGeneric,
@@ -79,9 +79,46 @@ function SolidFolder({ size, selected }: { size: number; selected: boolean }) {
   )
 }
 
+// 真实图标缓存：key = path::px，值 = data URL（空串表示无图标，避免反复请求）
+const realIconCache = new Map<string, string>()
+
+/** 是否是需要显示系统真实图标的 bundle / 文件（.app 等） */
+function wantsRealIcon(entry: FileEntry): boolean {
+  return entry.isDirectory && /\.app$/i.test(entry.name)
+}
+
 export default function FileIcon({ entry, size = 44, selected = false }: { entry: FileEntry; size?: number; selected?: boolean }) {
   const color = selected ? '#ffffff' : fileColor(entry)
   const e = entry.ext
+  const useReal = wantsRealIcon(entry)
+  const px = Math.round(size * 2) // 2x 分辨率更清晰
+  const cacheKey = `${entry.path}::${px}`
+  const [realIcon, setRealIcon] = useState<string>(() => realIconCache.get(cacheKey) ?? '')
+
+  useEffect(() => {
+    if (!useReal) return
+    const cached = realIconCache.get(cacheKey)
+    if (cached !== undefined) { setRealIcon(cached); return }
+    let alive = true
+    window.nebula.fs.icon(entry.path, px)
+      .then((url) => {
+        realIconCache.set(cacheKey, url)
+        if (alive) setRealIcon(url)
+      })
+      .catch(() => {
+        realIconCache.set(cacheKey, '')
+        if (alive) setRealIcon('')
+      })
+    return () => { alive = false }
+  }, [useReal, cacheKey, entry.path, px])
+
+  if (useReal && realIcon) {
+    return (
+      <div className="file-icon" style={{ width: size, height: size }} aria-hidden>
+        <img src={realIcon} width={size} height={size} style={{ display: 'block', width: size, height: size, objectFit: 'contain' }} draggable={false} />
+      </div>
+    )
+  }
 
   if (entry.isDirectory) {
     return (

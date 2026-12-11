@@ -138,6 +138,8 @@ declare global {
         newFile(parent: string, name: string, kind: string): Promise<string>
         stat(p: string): Promise<{ path: string; name: string; size: number; isDirectory: boolean; created: number; modified: number }>
         preview(p: string, ext: string): Promise<{ kind: 'none' | 'toolarge' | 'image' | 'text' | 'pdf'; data?: string }>
+        icon(p: string, px?: number): Promise<string>
+        setDefaultApp(p: string, appName: string): Promise<{ uti: string; bundleId: string }>
       }
     }
   }

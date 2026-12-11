@@ -191,11 +191,17 @@ export default function ContextMenu({ state, canPaste, apps, favorites, onAction
             <AppWindow size={15} /> 系统默认应用
           </button>
           <div className="ctx-sep" />
+          <div className="ctx-app-tip">点名称打开一次 · 点「默认」设为该类文件默认程序</div>
           <div className="ctx-sub-scroll">
             {sorted.map((a) => (
-              <button key={a.path} className="ctx-sub-item" onClick={() => run('openWith', a.name)} title={a.path}>
-                <AppWindow size={15} /> <span>{a.name}</span>
-              </button>
+              <div key={a.path} className="ctx-app-row">
+                <button className="ctx-sub-item ctx-app-open" onClick={() => run('openWith', a.name)} title={`用 ${a.name} 打开一次`}>
+                  <AppWindow size={15} /> <span>{a.name}</span>
+                </button>
+                <button className="ctx-app-default" onClick={() => run('setDefaultApp', a.name)} title={`将此类文件的默认打开程序设为 ${a.name}`}>
+                  默认
+                </button>
+              </div>
             ))}
           </div>
         </>

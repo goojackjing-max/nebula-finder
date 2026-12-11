@@ -1,7 +1,7 @@
 import type { LucideIcon } from 'lucide-react'
 import {
-  FileText, FileCode2, FileJson, FileCode, FileSpreadsheet, Presentation,
-  FileType2, File, Image, Braces, Hash, TerminalSquare, Database, FileInput,
+  FileText, FileCode2, FileSpreadsheet, Presentation,
+  FileType2, File, Image, Braces, Hash, Database, FileInput,
   Palette, Bold, FileArchive,
 } from 'lucide-react'
 
@@ -22,7 +22,6 @@ export interface NewFileType {
 export const NEW_FILE_GROUPS: string[] = [
   '常用',
   '文档',
-  '编程与脚本',
   '数据与标记',
   '其他',
 ]
@@ -32,21 +31,11 @@ export const NEW_FILE_TYPES: NewFileType[] = [
   { kind: 'txt', label: '文本文档', ext: '.txt', icon: FileText, group: '常用' },
   { kind: 'md', label: 'Markdown 文档', ext: '.md', icon: FileCode2, group: '常用' },
   { kind: 'rtf', label: 'RTF 文档', ext: '.rtf', icon: FileType2, group: '常用' },
-  // 文档
-  { kind: 'docx', label: 'Microsoft Word 文档', ext: '.docx', icon: FileType2, group: '文档' },
-  { kind: 'xlsx', label: 'Microsoft Excel 工作表', ext: '.xlsx', icon: FileSpreadsheet, group: '文档' },
-  { kind: 'pptx', label: 'Microsoft PowerPoint 演示文稿', ext: '.pptx', icon: Presentation, group: '文档' },
+  // 文档（按本机实际安装的办公套件命名；本机仅装 WPS）
+  { kind: 'docx', label: 'WPS 文字文档', ext: '.docx', icon: FileType2, group: '文档' },
+  { kind: 'xlsx', label: 'WPS 表格', ext: '.xlsx', icon: FileSpreadsheet, group: '文档' },
+  { kind: 'pptx', label: 'WPS 演示文稿', ext: '.pptx', icon: Presentation, group: '文档' },
   { kind: 'pdf', label: 'PDF 文档', ext: '.pdf', icon: FileInput, group: '文档' },
-  // 编程与脚本
-  { kind: 'js', label: 'JavaScript 文件', ext: '.js', icon: FileCode, group: '编程与脚本' },
-  { kind: 'ts', label: 'TypeScript 文件', ext: '.ts', icon: FileCode, group: '编程与脚本' },
-  { kind: 'py', label: 'Python 文件', ext: '.py', icon: FileCode, group: '编程与脚本' },
-  { kind: 'java', label: 'Java 文件', ext: '.java', icon: FileCode, group: '编程与脚本' },
-  { kind: 'c', label: 'C 源文件', ext: '.c', icon: FileCode, group: '编程与脚本' },
-  { kind: 'cpp', label: 'C++ 源文件', ext: '.cpp', icon: FileCode, group: '编程与脚本' },
-  { kind: 'go', label: 'Go 文件', ext: '.go', icon: FileCode, group: '编程与脚本' },
-  { kind: 'rs', label: 'Rust 文件', ext: '.rs', icon: FileCode, group: '编程与脚本' },
-  { kind: 'sh', label: 'Shell 脚本', ext: '.sh', icon: TerminalSquare, group: '编程与脚本' },
   // 数据与标记
   { kind: 'json', label: 'JSON 文件', ext: '.json', icon: Braces, group: '数据与标记' },
   { kind: 'xml', label: 'XML 文件', ext: '.xml', icon: FileCode2, group: '数据与标记' },
@@ -68,10 +57,7 @@ export function findNewFileType(kind: string): NewFileType | undefined {
 export function defaultNameFor(kind: string): string {
   const map: Record<string, string> = {
     txt: '新建文本文档', md: '新建文档', rtf: '新建文档',
-    docx: '新建文档', xlsx: '新建工作表', pptx: '新建演示文稿', pdf: '新建文档',
-    js: '新建 JavaScript 文件', ts: '新建 TypeScript 文件', py: '新建 Python 文件',
-    java: '新建 Java 文件', c: '新建 C 源文件', cpp: '新建 C++ 源文件',
-    go: '新建 Go 文件', rs: '新建 Rust 文件', sh: '新建 Shell 脚本',
+    docx: '新建 WPS 文字文档', xlsx: '新建 WPS 表格', pptx: '新建 WPS 演示文稿', pdf: '新建文档',
     json: '新建 JSON 文件', xml: '新建 XML 文件', yaml: '新建 YAML 文件',
     csv: '新建 CSV 文件', html: '新建 HTML 文档', css: '新建 CSS 样式表',
     sql: '新建 SQL 文件', bmp: '新建图像', zip: '新建压缩文件夹', empty: '新建文件',

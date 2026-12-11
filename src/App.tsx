@@ -477,6 +477,16 @@ export default function App() {
           showToast(payload ? `已用「${payload}」打开` : '已用系统默认应用打开', 'success')
           break
         }
+        case 'setDefaultApp': {
+          if (!target || !payload) break
+          try {
+            const r = await window.nebula.fs.setDefaultApp(target.path, payload)
+            showToast(`已将此类文件默认用「${payload}」打开（${r.uti}）`, 'success')
+          } catch (e: any) {
+            showToast(`设置默认程序失败：${e?.message || e}`, 'error')
+          }
+          break
+        }
         case 'openTerminal': {
           const p = target ? target.path : path
           if (p && p !== THIS_PC) { await window.nebula.fs.openTerminal(p); showToast('已在终端中打开', 'success') }

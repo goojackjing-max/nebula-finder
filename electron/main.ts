@@ -184,6 +184,103 @@ function fileViewerBackupPath(): string {
   return path.join(app.getPath('userData'), 'file-viewer-backup.plist')
 }
 
+/* .app / 文档的真实图标：通过 NSWorkspace 取系统关联图标并缩放到指定像素。 */
+let appIconBinary: string | null = null
+function appIconHelper(): string {
+  if (appIconBinary && fs.existsSync(appIconBinary)) return appIconBinary
+  const packaged = path.join(process.resourcesPath, 'nebula_app_icon')
+  if (fs.existsSync(packaged)) { appIconBinary = packaged; return packaged }
+  const devBinary = path.join(__dirname, '../scripts/nebula_app_icon')
+  if (fs.existsSync(devBinary)) { appIconBinary = devBinary; return devBinary }
+  const src = path.join(__dirname, '../scripts/app_icon.swift')
+  if (fs.existsSync(src)) {
+    const out = path.join(app.getPath('temp'), 'nebula_app_icon')
+    try {
+      execFileSync('swiftc', [src, '-o', out], { timeout: 30000, stdio: 'ignore' })
+      appIconBinary = out
+      return out
+    } catch { /* fall through */ }
+  }
+  throw new Error('缺少图标辅助程序，请重新安装应用')
+}
+
+/* 设置某文件类型的默认打开程序：Swift 工具负责取 UTI 并调用 LaunchServices。 */
+let setDefaultBinary: string | null = null
+function setDefaultHelper(): string {
+  if (setDefaultBinary && fs.existsSync(setDefaultBinary)) return setDefaultBinary
+  const packaged = path.join(process.resourcesPath, 'nebula_set_default')
+  if (fs.existsSync(packaged)) { setDefaultBinary = packaged; return packaged }
+  const devBinary = path.join(__dirname, '../scripts/nebula_set_default')
+  if (fs.existsSync(devBinary)) { setDefaultBinary = devBinary; return devBinary }
+  const src = path.join(__dirname, '../scripts/set_default_app.swift')
+  if (fs.existsSync(src)) {
+    const out = path.join(app.getPath('temp'), 'nebula_set_default')
+    try {
+      execFileSync('swiftc', [src, '-o', out], { timeout: 30000, stdio: 'ignore' })
+      setDefaultBinary = out
+      return out
+    } catch { /* fall through */ }
+  }
+  throw new Error('缺少设置默认程序辅助程序，请重新安装应用')
+}
+
+// 常见扩展名 → 显式 UTI，消除系统按扩展名误判（如 .ts 被当成 mpeg 视频流）
+const EXT_UTI: Record<string, string> = {
+  ts: 'public.source-code', tsx: 'public.source-code', js: 'public.source-code',
+  jsx: 'public.source-code', json: 'public.json', html: 'public.html', htm: 'public.html',
+  css: 'public.css', py: 'public.source-code', go: 'public.source-code',
+  rs: 'public.source-code', java: 'public.source-code', c: 'public.c-source',
+  cpp: 'public.c-plus-plus-source', swift: 'public.source-code', sh: 'public.shell-script',
+  sql: 'public.source-code', yaml: 'public.yaml', yml: 'public.yaml',
+  xml: 'public.xml', md: 'public.plain-text', txt: 'public.plain-text',
+  log: 'public.plain-text', csv: 'public.comma-separated-values-text',
+}
+function utiForFile(p: string): string {
+  const ext = path.extname(p).replace(/^\./, '').toLowerCase()
+  return EXT_UTI[ext] || ''
+}
+
+// 图标缓存 + 并发去重（同一 path+size 只跑一次 Swift）+ 并发限流
+const iconCache = new Map<string, string>()
+const iconPending = new Map<string, Promise<string>>()
+const iconQueue: Array<() => void> = []
+let iconActive = 0
+const ICON_CONCURRENCY = 4
+function drainIconQueue() {
+  while (iconActive < ICON_CONCURRENCY && iconQueue.length) {
+    const next = iconQueue.shift()!
+    iconActive++
+    next()
+  }
+}
+function getFileIconDataUrl(p: string, px: number): Promise<string> {
+  const key = `${p}::${px}`
+  if (iconCache.has(key)) return Promise.resolve(iconCache.get(key)!)
+  const inflight = iconPending.get(key)
+  if (inflight) return inflight
+  const task = new Promise<string>((resolve, reject) => {
+    const run = () => {
+      let helper: string
+      try { helper = appIconHelper() } catch (e) {
+        iconActive--; drainIconQueue(); reject(e); return
+      }
+      execFile(helper, [p, String(px)], { timeout: 8000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+        iconActive--
+        drainIconQueue()
+        iconPending.delete(key)
+        if (err || !stdout) { reject(err || new Error('empty icon')); return }
+        const url = `data:image/png;base64,${stdout.trim()}`
+        iconCache.set(key, url)
+        resolve(url)
+      })
+    }
+    iconQueue.push(run)
+    drainIconQueue()
+  })
+  iconPending.set(key, task)
+  return task
+}
+
 interface FileViewerState {
   enabled: boolean
   canRestore: boolean
@@ -298,6 +395,7 @@ function createWindow() {
     mainWindow?.webContents.setZoomFactor(1.25)
     flushOpenPaths()
     watchVolumes()
+
   })
 }
 
@@ -318,6 +416,8 @@ function applyDockIcon() {
 
 app.whenReady().then(() => {
   applyDockIcon()
+
+
 
   // 冷启动：从 argv 收集外部传入的文件夹路径（跳过 electron 可执行与 app 路径等）
   // 生产模式下 argv 形如 [Electron, /path/to/NebulaFinder.app, /目标文件夹]
@@ -845,6 +945,39 @@ ipcMain.handle('fs:openWithApp', wrap(async (p: string, appName: string) => {
   })
 }))
 
+// 将某文件类型的默认打开程序设为指定应用（Windows 式"设为默认程序"）
+ipcMain.handle('fs:setDefaultApp', wrap(async (p: string, appName: string) => {
+  // appName -> bundleId：优先从已扫描应用精确匹配
+  const apps = scanInstalledApps()
+  let app = apps.find((a) => a.name.toLowerCase() === appName.toLowerCase())
+    || apps.find((a) => a.name.toLowerCase().includes(appName.toLowerCase())
+      || appName.toLowerCase().includes(a.name.toLowerCase()))
+  let bundleId = app?.bundleId || ''
+  if (!bundleId) {
+    // 回退：appName 可能就是 bundleId
+    bundleId = appName
+  }
+  if (!bundleId) throw new Error('无法确定目标应用的标识')
+
+  const helper = setDefaultHelper()
+  const explicitUTI = utiForFile(p)
+  const args = [p, bundleId]
+  if (explicitUTI) args.push(explicitUTI)
+  return new Promise<{ uti: string; bundleId: string }>((resolve, reject) => {
+    execFile(helper, args, { timeout: 10000 }, (err, stdout, stderr) => {
+      const text = `${stdout || ''}${stderr || ''}`.trim()
+      if (err && !text.startsWith('OK')) {
+        reject(new Error(text || err.message || '设置失败'))
+        return
+      }
+      if (!text.startsWith('OK')) { reject(new Error(text || '设置失败')); return }
+      // OK <uti> -> <bundle>
+      const uti = text.split(/\s+/)[1] || explicitUTI || '文件类型'
+      resolve({ uti, bundleId })
+    })
+  })
+}))
+
 // 在系统终端中打开文件夹（或文件所在目录）
 ipcMain.handle('fs:openTerminal', wrap(async (p: string) => {
   let dir = p
@@ -916,6 +1049,16 @@ ipcMain.handle('fs:preview', wrap((p: string, ext: string) => {
     return { kind: 'pdf' as const, data: p }
   }
   return { kind: 'none' as const }
+}))
+
+/* 真实文件图标：.app 等返回 data URL，失败返回空串让前端回退到内置图标 */
+ipcMain.handle('fs:icon', wrap(async (p: string, px = 48): Promise<string> => {
+  try {
+    if (!p || !fs.existsSync(p)) return ''
+    return await getFileIconDataUrl(p, px)
+  } catch {
+    return ''
+  }
 }))
 
 ipcMain.handle('app:info', wrap(() => ({

@@ -125,6 +125,8 @@ const api = {
     newFile: (parent: string, name: string, kind: string) => call<string>('fs:newFile', parent, name, kind),
     stat: (p: string) => call<FileStat>('fs:stat', p),
     preview: (p: string, ext: string) => call<{ kind: string; data?: string }>('fs:preview', p, ext),
+    icon: (p: string, px = 48) => call<string>('fs:icon', p, px),
+    setDefaultApp: (p: string, appName: string) => call<{ uti: string; bundleId: string }>('fs:setDefaultApp', p, appName),
   },
 }
 

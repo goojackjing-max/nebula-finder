@@ -624,6 +624,17 @@ input { font-family: inherit; outline: none; }
 .ctx-sub-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ctx-sub-item:hover { background: rgba(10,132,255,.14); border-color: rgba(10,132,255,.25); color: var(--accent-deep); }
 .ctx-sub-ext { margin-left: auto; font-size: 10px; color: #9aa7ba; }
+/* 「打开方式」子菜单：应用名打开一次，右侧「默认」按钮设为该类文件默认程序 */
+.ctx-submenu { width: 232px; }
+.ctx-app-tip { font-size: 10px; color: #8997ab; padding: 2px 9px 6px; line-height: 1.4; }
+.ctx-app-row { display: flex; align-items: center; gap: 4px; }
+.ctx-app-open { flex: 1; min-width: 0; }
+.ctx-app-default {
+  flex: none; border: 1px solid rgba(10,132,255,.28); border-radius: 6px;
+  padding: 4px 7px; font-size: 10px; line-height: 1; cursor: pointer;
+  color: #2f7cf6; background: rgba(10,132,255,.08); white-space: nowrap;
+}
+.ctx-app-default:hover { background: var(--accent); color: #fff; border-color: var(--accent); }
 
 /* ---------------- Dialogs ---------------- */
 .modal-backdrop { position: fixed; inset: 0; background: rgba(22,34,60,.24); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); display: flex; align-items: center; justify-content: center; z-index: 200; }
