@@ -55,6 +55,10 @@ export interface FileEntry {
   ext: string
 }
 
+export interface SearchResult extends FileEntry {
+  parent: string
+}
+
 type IpcResult<T> = { ok: true; data: T } | { ok: false; error: string }
 
 async function call<T>(channel: string, ...args: any[]): Promise<T> {
@@ -79,11 +83,13 @@ const api = {
     maximize: () => ipcRenderer.invoke('window:maximize'),
     close: () => ipcRenderer.invoke('window:close'),
     isMaximized: () => ipcRenderer.invoke('window:isMaximized') as Promise<boolean>,
+    newWindow: (p?: string) => ipcRenderer.invoke('window:new', p) as Promise<boolean>,
   },
   system: {
     readClipboard: () => call<string>('sys:readClipboard'),
     writeClipboard: (text: string) => call<boolean>('sys:writeClipboard', text),
     apps: () => call<AppInfo[]>('sys:apps'),
+    appsForFile: (p: string) => call<{ apps: AppInfo[]; defaultBundleId: string }>('sys:appsForFile', p),
     drives: () => call<DriveInfo[]>('system:drives'),
     eject: (path: string) => call<boolean>('system:eject', path),
     locations: () =>
@@ -109,12 +115,18 @@ const api = {
   },
   fs: {
     list: (dir: string, showHidden = false) => call<FileEntry[]>('fs:list', dir, showHidden),
+    search: (root: string, query: string, maxResults = 400) => call<SearchResult[]>('fs:search', root, query, maxResults),
     exists: (p: string) => call<boolean>('fs:exists', p),
     shortcut: (p: string) => call<string>('fs:shortcut', p),
     mkdir: (parent: string, name: string) => call<string>('fs:mkdir', parent, name),
     rename: (oldPath: string, newName: string) => call<string>('fs:rename', oldPath, newName),
     trash: (paths: string[]) => call<boolean>('fs:trash', paths),
+    trashRestore: (paths: string[]) => call<string[]>('fs:trashRestore', paths),
+    undoTrash: (paths: string[]) => call<string[]>('fs:undoTrash', paths),
+    deletePermanently: (paths: string[]) => call<boolean>('fs:deletePermanently', paths),
+    emptyTrash: () => call<boolean>('fs:emptyTrash'),
     copy: (sources: string[], destDir: string) => call<boolean>('fs:copy', sources, destDir),
+    checkConflicts: (sources: string[], destDir: string) => call<string[]>('fs:checkConflicts', sources, destDir),
     move: (sources: string[], destDir: string) => call<boolean>('fs:move', sources, destDir),
     open: (p: string) => call<boolean>('fs:open', p),
     reveal: (p: string) => call<boolean>('fs:reveal', p),
@@ -122,6 +134,7 @@ const api = {
     openWith: (p: string, appName: string) => call<boolean>('fs:openWithApp', p, appName),
     openTerminal: (p: string) => call<boolean>('fs:openTerminal', p),
     compress: (paths: string[]) => call<string>('fs:compress', paths),
+    extract: (archive: string, destDir: string) => call<string>('fs:extract', archive, destDir),
     newFile: (parent: string, name: string, kind: string) => call<string>('fs:newFile', parent, name, kind),
     stat: (p: string) => call<FileStat>('fs:stat', p),
     preview: (p: string, ext: string) => call<{ kind: string; data?: string }>('fs:preview', p, ext),

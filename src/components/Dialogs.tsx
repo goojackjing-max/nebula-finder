@@ -6,12 +6,13 @@ import { defaultNameFor, findNewFileType } from '../newFileTypes'
 
 interface Props {
   dialog: DialogState
+  busy?: boolean
   onClose: () => void
   onConfirm: (value: string) => void
   appVersion: string
 }
 
-export default function Dialogs({ dialog, onClose, onConfirm, appVersion }: Props) {
+export default function Dialogs({ dialog, busy = false, onClose, onConfirm, appVersion }: Props) {
   const [value, setValue] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -27,15 +28,19 @@ export default function Dialogs({ dialog, onClose, onConfirm, appVersion }: Prop
   if (!dialog) return null
 
   const isInput = dialog.type === 'newFolder' || dialog.type === 'newFile' || dialog.type === 'rename'
-  const Icon = dialog.type === 'newFolder' ? FolderPlus : dialog.type === 'newFile' ? FileText : dialog.type === 'rename' ? Pencil : dialog.type === 'delete' ? Trash2 : Info
+  const Icon = dialog.type === 'newFolder' ? FolderPlus : dialog.type === 'newFile' ? FileText : dialog.type === 'rename' ? Pencil : (dialog.type === 'delete' || dialog.type === 'deletePermanent' || dialog.type === 'emptyTrash') ? Trash2 : dialog.type === 'conflict' ? AlertTriangle : Info
   const title =
     dialog.type === 'newFolder' ? '新建文件夹' :
     dialog.type === 'newFile' ? '新建文件' :
     dialog.type === 'rename' ? '重命名' :
     dialog.type === 'delete' ? '移到废纸篓' :
+    dialog.type === 'deletePermanent' ? '永久删除' :
+    dialog.type === 'emptyTrash' ? '清空废纸篓' :
+    dialog.type === 'conflict' ? '确认文件替换' :
     dialog.type === 'props' ? '属性' : '关于星云文件'
 
   const onKey = (e: React.KeyboardEvent) => {
+    if (busy) return
     if (e.key === 'Escape') onClose()
     if (e.key === 'Enter' && isInput) onConfirm(value)
   }
@@ -69,24 +74,59 @@ export default function Dialogs({ dialog, onClose, onConfirm, appVersion }: Prop
           )}
           {dialog.type === 'props' && (
             <div className="props-box">
-              <div className="props-name">{dialog.stat.name}</div>
-              <div className="props-row"><span>类型</span><span>{dialog.stat.isDirectory ? '文件夹' : '文件'}</span></div>
-              <div className="props-row"><span>位置</span><span className="props-path" title={dialog.stat.path}>{dialog.stat.path}</span></div>
-              <div className="props-row"><span>大小</span><span>{formatBytes(dialog.stat.size)}</span></div>
-              <div className="props-row"><span>创建时间</span><span>{formatDate(dialog.stat.created)}</span></div>
-              <div className="props-row"><span>修改时间</span><span>{formatDate(dialog.stat.modified)}</span></div>
+              {dialog.entries && dialog.entries.length > 1 ? (
+                <>
+                  <div className="props-name">已选择 {dialog.entries.length} 个项目</div>
+                  <div className="props-row"><span>类型</span><span>多个文件与文件夹</span></div>
+                  <div className="props-row"><span>大小</span><span>{formatBytes(dialog.entries.reduce((s, e) => s + e.size, 0))}</span></div>
+                  <div className="props-row"><span>位置</span><span className="props-path" title={dialog.stat.path}>{dialog.stat.path.slice(0, dialog.stat.path.lastIndexOf('/'))}</span></div>
+                  <div className="props-filelist">
+                    {dialog.entries.slice(0, 8).map((e) => <div key={e.path}>{e.name}{e.isDirectory ? ' · 文件夹' : ''}</div>)}
+                    {dialog.entries.length > 8 && <div>…以及其他 {dialog.entries.length - 8} 项</div>}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="props-name">{dialog.stat.name}</div>
+                  <div className="props-row"><span>类型</span><span>{dialog.stat.isDirectory ? '文件夹' : '文件'}</span></div>
+                  <div className="props-row"><span>位置</span><span className="props-path" title={dialog.stat.path}>{dialog.stat.path}</span></div>
+                  <div className="props-row"><span>大小</span><span>{formatBytes(dialog.stat.size)}</span></div>
+                  <div className="props-row"><span>创建时间</span><span>{formatDate(dialog.stat.created)}</span></div>
+                  <div className="props-row"><span>修改时间</span><span>{formatDate(dialog.stat.modified)}</span></div>
+                </>
+              )}
             </div>
           )}
-          {dialog.type === 'delete' && (
-            <div className="delete-confirm">
+          {(dialog.type === 'delete' || dialog.type === 'deletePermanent') && (
+            <div className={`delete-confirm ${dialog.type === 'deletePermanent' ? 'permanent' : ''}`}>
               <AlertTriangle size={22} />
               <div>
-                <p>确定要将 {dialog.entries.length} 个项目移到废纸篓吗？</p>
+                <p>{dialog.type === 'deletePermanent'
+                  ? `确定要永久删除 ${dialog.entries.length} 个项目吗？此操作无法撤销。`
+                  : `确定要将 ${dialog.entries.length} 个项目移到废纸篓吗？`}</p>
                 <ul>
                   {dialog.entries.slice(0, 5).map((e) => <li key={e.path}>{e.name}{!e.isDirectory && ` · ${formatBytes(e.size)}`}</li>)}
                   {dialog.entries.length > 5 && <li>…以及其他 {dialog.entries.length - 5} 项</li>}
                 </ul>
               </div>
+            </div>
+          )}
+          {dialog.type === 'emptyTrash' && (
+            <div className="delete-confirm permanent">
+              <AlertTriangle size={22} />
+              <div>
+                <p>确定要永久删除废纸篓中的<strong>所有项目</strong>吗？</p>
+                <p className="dialog-hint">此操作无法撤销，废纸篓中的所有文件将被彻底删除。</p>
+              </div>
+            </div>
+          )}
+          {dialog.type === 'conflict' && (
+            <div className="conflict-box">
+              <p>目标文件夹中已存在以下同名项目：</p>
+              <ul className="conflict-names">
+                {dialog.names.map((n) => <li key={n}><AlertTriangle size={13} /> {n}</li>)}
+              </ul>
+              <p className="dialog-hint">选择「替换」将覆盖这些文件；选择「跳过」将保留目标文件夹中的原文件。</p>
             </div>
           )}
           {dialog.type === 'about' && (
@@ -101,11 +141,25 @@ export default function Dialogs({ dialog, onClose, onConfirm, appVersion }: Prop
           )}
         </div>
         <div className="modal-foot">
-          <button className="btn secondary" onClick={onClose}>{dialog.type === 'about' || dialog.type === 'props' ? '关闭' : '取消'}</button>
-          {dialog.type !== 'about' && dialog.type !== 'props' && (
-            <button className="btn primary" onClick={() => onConfirm(value)}>
-              {dialog.type === 'delete' ? '移到废纸篓' : '确定'}
-            </button>
+          {dialog.type === 'conflict' ? (
+            <>
+              <button className="btn secondary" disabled={busy} onClick={onClose}>取消</button>
+              <button className="btn secondary" disabled={busy} onClick={() => onConfirm('skip')}>跳过</button>
+              <button className="btn primary" disabled={busy} onClick={() => onConfirm('replace')}>{busy ? '正在处理…' : '替换'}</button>
+            </>
+          ) : (
+            <>
+              <button className="btn secondary" disabled={busy} onClick={onClose}>{dialog.type === 'about' || dialog.type === 'props' ? '关闭' : '取消'}</button>
+              {dialog.type !== 'about' && dialog.type !== 'props' && (
+                <button className="btn primary" disabled={busy} onClick={() => onConfirm(value)}>
+                  {busy ? '正在处理…'
+                    : dialog.type === 'delete' ? '移到废纸篓'
+                    : dialog.type === 'deletePermanent' ? '永久删除'
+                    : dialog.type === 'emptyTrash' ? '清空废纸篓'
+                    : '确定'}
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>

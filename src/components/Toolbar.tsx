@@ -3,7 +3,7 @@ import {
   FolderPlus, Scissors, Copy, Clipboard, Pencil, Share2, Trash2,
   ArrowDownUp, ChevronDown, ChevronRight, FileText, FileCode2, Check,
   LayoutGrid, List, MoreHorizontal, PanelRight, PanelBottom, CheckCheck, Info, Star,
-  Grid2x2, Grid3x3, Rows3, AlignJustify, StretchHorizontal, Table2,
+  Grid2x2, Grid3x3, Rows3, AlignJustify, StretchHorizontal, Table2, SlidersHorizontal,
 } from 'lucide-react'
 import type { ViewMode, SortKey } from '../types'
 import { NEW_FILE_TYPES, NEW_FILE_GROUPS } from '../newFileTypes'
@@ -17,6 +17,7 @@ interface Props {
   sidebarOpen: boolean
   showHidden: boolean
   showExt: boolean
+  itemCheckboxes: boolean
   detailsPane: boolean
   previewPane: boolean
   onNewFolder: () => void
@@ -34,10 +35,12 @@ interface Props {
   onToggleSidebar: () => void
   onToggleHidden: () => void
   onToggleExt: () => void
+  onToggleItemCheckboxes: () => void
   onToggleDetailsPane: () => void
   onTogglePreviewPane: () => void
   onAbout: () => void
   onFavorite: () => void
+  onOpenOptions: () => void
 }
 
 /* Windows 11 命令栏按钮：图标 + 文字 */
@@ -220,6 +223,7 @@ export default function Toolbar(p: Props) {
                   {checkItem('导航栏', p.sidebarOpen, p.onToggleSidebar)}
                   {checkItem('文件扩展名', p.showExt, p.onToggleExt)}
                   {checkItem('隐藏的项目', p.showHidden, p.onToggleHidden)}
+                  {checkItem('项目复选框', p.itemCheckboxes, p.onToggleItemCheckboxes)}
                 </div>
               )}
             </div>
@@ -238,6 +242,7 @@ export default function Toolbar(p: Props) {
             <button onClick={() => { p.onFavorite(); closeAll() }}><Star size={15} /> 添加到收藏夹</button>
             <button onClick={() => { p.onToggleSidebar(); closeAll() }}><PanelRight size={15} /> {p.sidebarOpen ? '隐藏' : '显示'}导航栏</button>
             <div className="drop-sep" />
+            <button onClick={() => { p.onOpenOptions(); closeAll() }}><SlidersHorizontal size={15} /> 文件夹选项</button>
             <button onClick={() => { p.onAbout(); closeAll() }}><Info size={15} /> 关于星云文件</button>
           </div>
         )}

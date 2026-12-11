@@ -1,4 +1,4 @@
-import { THIS_PC, type FileEntry } from './types'
+import { THIS_PC, type FileEntry, type SortKey } from './types'
 
 export function formatBytes(bytes: number, digits = 1): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '—'
@@ -100,4 +100,23 @@ export function basename(p: string): string {
 
 export function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v))
+}
+
+/**
+ * 资源管理器排序（文件夹永远在前），FileView 与键盘导航共用同一份逻辑，
+ * 保证方向键移动的顺序与屏幕上看到的顺序完全一致。
+ */
+export function sortEntries(entries: FileEntry[], sortBy: SortKey, sortAsc: boolean, query = ''): FileEntry[] {
+  const filtered = query.trim()
+    ? entries.filter((e) => e.name.toLowerCase().includes(query.trim().toLowerCase()))
+    : entries
+  return [...filtered].sort((a, b) => {
+    let r = 0
+    if (sortBy === 'name') r = a.name.localeCompare(b.name, 'zh-CN', { numeric: true })
+    else if (sortBy === 'size') r = a.size - b.size
+    else if (sortBy === 'type') r = extMetaLabel(a.ext).localeCompare(extMetaLabel(b.ext), 'zh-CN')
+    else r = a.mtime - b.mtime
+    if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1
+    return sortAsc ? r : -r
+  })
 }

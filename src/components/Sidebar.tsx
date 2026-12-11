@@ -20,9 +20,14 @@ interface Props {
   width: number
   onResizeStart: (e: React.MouseEvent) => void
   onOpenFinderSettings: () => void
+  /** 用户固定到快速访问的文件夹路径 */
+  quickPinned: string[]
+  onUnpin: (p: string) => void
+  /** 最近访问的文件夹（快速访问「最近使用的文件夹」） */
+  recentPaths?: string[]
 }
 
-export default function Sidebar({ path, locations, drives, open, onNavigate, onDropInto, onEject, width, onResizeStart, onOpenFinderSettings }: Props) {
+export default function Sidebar({ path, locations, drives, open, onNavigate, onDropInto, onEject, width, onResizeStart, onOpenFinderSettings, quickPinned, onUnpin, recentPaths = [] }: Props) {
   const [pcOpen, setPcOpen] = useState(true)
   const [favOpen, setFavOpen] = useState(true)
   const [quickOpen, setQuickOpen] = useState(true)
@@ -110,6 +115,36 @@ export default function Sidebar({ path, locations, drives, open, onNavigate, onD
                   </button>
                 )
               })}
+              {/* 用户固定到快速访问的文件夹（Windows「固定到快速访问」） */}
+              {quickPinned.map((p) => {
+                const name = p.split('/').filter(Boolean).pop() || p
+                if (quick.some((f) => f.path === p)) return null
+                return (
+                  <div key={p} className="side-drive-row">
+                    <button className={cls(p, path === p ? 'selected' : '')} onClick={() => onNavigate(p)} {...dropProps(p)} title={p}>
+                      <Folder size={15} className="side-icon" /><span className="side-item-name">{name}</span>
+                    </button>
+                    <button className="side-unpin" title="从快速访问取消固定" aria-label="取消固定" onClick={(e) => { e.stopPropagation(); onUnpin(p) }}>
+                      <Pin size={12} />
+                    </button>
+                  </div>
+                )
+              })}
+              {/* 最近使用的文件夹（Windows 快速访问） */}
+              {recentPaths.length > 0 && (
+                <>
+                  <div className="side-recent-head">最近使用的文件夹</div>
+                  {recentPaths.slice(0, 6).map((p) => {
+                    if (quick.some((f) => f.path === p) || quickPinned.includes(p)) return null
+                    const name = p.split('/').filter(Boolean).pop() || p
+                    return (
+                      <button key={p} className={cls(p, path === p ? 'selected' : '')} onClick={() => onNavigate(p)} {...dropProps(p)} title={p}>
+                        <Folder size={15} className="side-icon" /><span className="side-item-name">{name}</span>
+                      </button>
+                    )
+                  })}
+                </>
+              )}
             </>
           )}
         </div>
@@ -179,7 +214,7 @@ export default function Sidebar({ path, locations, drives, open, onNavigate, onD
         </div>
       </div>
       <div className="sidebar-footer">
-        <button className="finder-settings-btn" onClick={onOpenFinderSettings} title="设置默认打开方式">
+        <button className="finder-settings-btn" onClick={onOpenFinderSettings} title="替换访达 / 设置默认打开方式">
           <Settings2 size={13} strokeWidth={2} />
           <span>替换访达</span>
           <ChevronRight size={12} className="finder-settings-arrow" />

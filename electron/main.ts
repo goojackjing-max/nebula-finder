@@ -224,6 +224,27 @@ function setDefaultHelper(): string {
   throw new Error('缺少设置默认程序辅助程序，请重新安装应用')
 }
 
+/* 按文件类型查询「能打开该文件」的程序：Swift 通过 LaunchServices 返回。
+   用于 Windows 式「打开方式」子菜单——只列能处理该文件类型的程序。 */
+let appsForFileBinary: string | null = null
+function appsForFileHelper(): string {
+  if (appsForFileBinary && fs.existsSync(appsForFileBinary)) return appsForFileBinary
+  const packaged = path.join(process.resourcesPath, 'nebula_apps_for_file')
+  if (fs.existsSync(packaged)) { appsForFileBinary = packaged; return packaged }
+  const devBinary = path.join(__dirname, '../scripts/nebula_apps_for_file')
+  if (fs.existsSync(devBinary)) { appsForFileBinary = devBinary; return devBinary }
+  const src = path.join(__dirname, '../scripts/apps_for_file.swift')
+  if (fs.existsSync(src)) {
+    const out = path.join(app.getPath('temp'), 'nebula_apps_for_file')
+    try {
+      execFileSync('swiftc', [src, '-o', out], { timeout: 30000, stdio: 'ignore' })
+      appsForFileBinary = out
+      return out
+    } catch { /* fall through */ }
+  }
+  throw new Error('缺少文件关联查询辅助程序，请重新安装应用')
+}
+
 // 常见扩展名 → 显式 UTI，消除系统按扩展名误判（如 .ts 被当成 mpeg 视频流）
 const EXT_UTI: Record<string, string> = {
   ts: 'public.source-code', tsx: 'public.source-code', js: 'public.source-code',
@@ -357,7 +378,7 @@ function createWindow() {
   const area = screen.getPrimaryDisplay().workArea
   const width = Math.max(880, Math.min(1600, area.width - 40))
   const height = Math.max(560, Math.min(1040, area.height - 40))
-  mainWindow = new BrowserWindow({
+  const win = new BrowserWindow({
     width,
     height,
     x: area.x + Math.round((area.width - width) / 2),
@@ -380,22 +401,25 @@ function createWindow() {
     },
   })
 
+  mainWindow = win
   if (isDev) {
-    mainWindow.loadURL('http://localhost:5173')
+    win.loadURL('http://localhost:5173')
   } else {
-    mainWindow.loadFile(path.join(__dirname, '../dist/index.html'))
+    win.loadFile(path.join(__dirname, '../dist/index.html'))
   }
 
-  mainWindow.on('closed', () => {
-    mainWindow = null
+  win.on('closed', () => {
+    if (mainWindow === win) {
+      const remaining = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed())
+      mainWindow = remaining[0] || null
+    }
   })
 
   // 整体界面缩放：字号、间距、图标同步放大，避免只改 CSS 字号导致布局错位
-  mainWindow.webContents.on('did-finish-load', () => {
-    mainWindow?.webContents.setZoomFactor(1.25)
+  win.webContents.on('did-finish-load', () => {
+    if (!win.isDestroyed()) win.webContents.setZoomFactor(1.25)
     flushOpenPaths()
     watchVolumes()
-
   })
 }
 
@@ -441,14 +465,21 @@ app.on('window-all-closed', () => {
 /* ------------------------------------------------------------------ */
 /* 窗口控制                                                             */
 /* ------------------------------------------------------------------ */
-ipcMain.handle('window:minimize', () => mainWindow?.minimize())
-ipcMain.handle('window:maximize', () => {
-  if (!mainWindow) return
-  if (mainWindow.isMaximized()) mainWindow.unmaximize()
-  else mainWindow.maximize()
+ipcMain.handle('window:minimize', (e) => BrowserWindow.fromWebContents(e.sender)?.minimize())
+ipcMain.handle('window:maximize', (e) => {
+  const win = BrowserWindow.fromWebContents(e.sender)
+  if (!win) return
+  if (win.isMaximized()) win.unmaximize()
+  else win.maximize()
 })
-ipcMain.handle('window:close', () => mainWindow?.close())
-ipcMain.handle('window:isMaximized', () => !!mainWindow?.isMaximized())
+ipcMain.handle('window:close', (e) => BrowserWindow.fromWebContents(e.sender)?.close())
+ipcMain.handle('window:isMaximized', (e) => !!BrowserWindow.fromWebContents(e.sender)?.isMaximized())
+// 新建独立窗口（Ctrl+N）：可指定初始目录
+ipcMain.handle('window:new', wrap((p?: string) => {
+  if (p && fs.existsSync(p)) queueOpenPath(p)
+  createWindow()
+  return true
+}))
 
 /* ------------------------------------------------------------------ */
 /* 磁盘信息                                                             */
@@ -656,6 +687,42 @@ ipcMain.handle(
   }),
 )
 
+/* 废纸篓在 macOS 上按卷分散：启动卷在 ~/.Trash，其它卷在 /Volumes/<卷>/.Trashes/<uid>。
+   Windows 回收站是跨盘聚合的，这里也必须把所有卷的废纸篓合并显示/清空。 */
+const HOME_TRASH = path.join(app.getPath('home'), '.Trash')
+function currentUid(): string {
+  return typeof process.getuid === 'function' ? String(process.getuid()) : '501'
+}
+function volumeTrashDirs(): string[] {
+  const dirs: string[] = []
+  try {
+    for (const e of fs.readdirSync('/Volumes', { withFileTypes: true })) {
+      if (!e.isDirectory()) continue // 跳过 Macintosh HD 这类指向 / 的符号链接
+      const d = path.join('/Volumes', e.name, '.Trashes', currentUid())
+      if (fs.existsSync(d)) dirs.push(d)
+    }
+  } catch { /* /Volumes 读取失败时退回只有主卷废纸篓 */ }
+  return dirs
+}
+function allTrashDirs(): string[] {
+  return [HOME_TRASH, ...volumeTrashDirs()]
+}
+function isTrashDir(dir: string): boolean {
+  const a = path.resolve(dir).replace(/\/+$/, '')
+  return a === path.resolve(HOME_TRASH).replace(/\/+$/, '') ||
+    volumeTrashDirs().some((d) => path.resolve(d).replace(/\/+$/, '') === a)
+}
+function trashDirForPath(p: string): string {
+  const abs = path.resolve(p)
+  const home = path.resolve(app.getPath('home'))
+  if (abs === home || abs.startsWith(home + path.sep)) return HOME_TRASH
+  for (const vol of volumeTrashDirs()) {
+    const volRoot = path.resolve(vol, '..', '..') + path.sep // /Volumes/<name>/
+    if (abs.startsWith(volRoot)) return vol
+  }
+  return HOME_TRASH
+}
+
 ipcMain.handle(
   'system:locations',
   wrap(() => {
@@ -668,7 +735,7 @@ ipcMain.handle(
       pictures: app.getPath('pictures'),
       music: app.getPath('music'),
       videos: app.getPath('videos'),
-      trash: path.join(home, '.Trash'),
+      trash: HOME_TRASH,
       applications: '/Applications',
     }
   }),
@@ -677,17 +744,18 @@ ipcMain.handle(
 // 废纸篓 ~/.Trash 受 macOS TCC 保护，需「完全磁盘访问权限」才能读取。
 // 这里做真实探测而非猜测：能列举即视为已授权。
 ipcMain.handle('system:trashAccess', wrap((trashPath?: string) => {
-  const target = trashPath || path.join(app.getPath('home'), '.Trash')
-  try {
-    fs.readdirSync(target)
-    return { readable: true, path: target }
-  } catch (e: any) {
-    return {
-      readable: false,
-      path: target,
-      reason: String(e?.code || e?.message || 'EPERM'),
+  const targets = trashPath ? [trashPath] : allTrashDirs()
+  for (const target of targets) {
+    try { fs.readdirSync(target) }
+    catch (e: any) {
+      return {
+        readable: false,
+        path: target,
+        reason: String(e?.code || e?.message || 'EPERM'),
+      }
     }
   }
+  return { readable: true, path: targets[0] || HOME_TRASH }
 }))
 
 // 打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」面板，
@@ -790,37 +858,97 @@ interface FileEntry {
 ipcMain.handle(
   'fs:list',
   wrap((dir: string, showHidden = false): FileEntry[] => {
-    const ents = fs.readdirSync(dir, { withFileTypes: true })
+    // 废纸篓跨卷聚合：Windows 回收站和 macOS Finder 都把所有卷的已删除项放在同一视图
+    const dirs = isTrashDir(dir) ? allTrashDirs() : [dir]
     const out: FileEntry[] = []
-    for (const e of ents) {
-      if (!showHidden && e.name.startsWith('.')) continue
-      const full = path.join(dir, e.name)
-      let size = 0
-      let mtime = 0
-      let isDir = e.isDirectory()
-      let isSymlink = e.isSymbolicLink()
-      try {
-        const st = fs.statSync(full)
-        size = st.size
-        mtime = st.mtimeMs
-        if (isSymlink) isDir = st.isDirectory()
-      } catch {
-        /* ignore broken symlink */
+    for (const d of dirs) {
+      let ents: fs.Dirent[] = []
+      try { ents = fs.readdirSync(d, { withFileTypes: true }) } catch { continue }
+      for (const e of ents) {
+        if (!showHidden && e.name.startsWith('.')) continue
+        const full = path.join(d, e.name)
+        let size = 0
+        let mtime = 0
+        let isDir = e.isDirectory()
+        let isSymlink = e.isSymbolicLink()
+        try {
+          const st = fs.statSync(full)
+          size = st.size
+          mtime = st.mtimeMs
+          if (isSymlink) isDir = st.isDirectory()
+        } catch {
+          /* ignore broken symlink */
+        }
+        out.push({
+          name: e.name,
+          path: full,
+          isDirectory: isDir,
+          isSymlink,
+          size,
+          mtime,
+          ext: isDir ? '' : path.extname(e.name).toLowerCase().slice(1),
+        })
       }
-      out.push({
-        name: e.name,
-        path: full,
-        isDirectory: isDir,
-        isSymlink,
-        size,
-        mtime,
-        ext: isDir ? '' : path.extname(e.name).toLowerCase().slice(1),
-      })
     }
     out.sort((a, b) => {
       if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1
       return a.name.localeCompare(b.name, 'zh-CN', { numeric: true })
     })
+    return out
+  }),
+)
+
+/* 递归搜索：模拟 Windows 资源管理器右上角搜索框——在当前文件夹及其所有子文件夹中
+   按名称匹配。带深度/数量上限与权限容错，避免大目录卡死或因个别子目录无权限整体失败。 */
+interface SearchResult extends FileEntry {
+  parent: string
+}
+ipcMain.handle(
+  'fs:search',
+  wrap((root: string, query: string, maxResults = 400): SearchResult[] => {
+    const q = query.trim().toLowerCase()
+    const out: SearchResult[] = []
+    if (!q || !root || root === '__this_pc__') return out
+    const MAX_DEPTH = 12
+    const visited = new Set<string>()
+    const walk = (dir: string, depth: number) => {
+      if (out.length >= maxResults || depth > MAX_DEPTH) return
+      let ents: fs.Dirent[] = []
+      try { ents = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
+      for (const e of ents) {
+        if (out.length >= maxResults) break
+        const full = path.join(dir, e.name)
+        if (e.name.toLowerCase().includes(q)) {
+          let size = 0, mtime = 0, isDir = e.isDirectory(), isLink = e.isSymbolicLink()
+          try {
+            const st = fs.statSync(full)
+            size = st.size; mtime = st.mtimeMs
+            if (isLink) isDir = st.isDirectory()
+          } catch { /* ignore */ }
+          out.push({
+            name: e.name, path: full, isDirectory: isDir, isSymlink: isLink,
+            size, mtime, ext: isDir ? '' : path.extname(e.name).toLowerCase().slice(1),
+            parent: dir,
+          })
+        }
+      }
+      // 第二轮：进入子目录继续搜索
+      for (const e of ents) {
+        if (out.length >= maxResults) break
+        if (!e.isDirectory() && !e.isSymbolicLink()) continue
+        const full = path.join(dir, e.name)
+        let real = full
+        try { real = fs.realpathSync(full) } catch { continue }
+        if (visited.has(real)) continue
+        visited.add(real)
+        let isDir = e.isDirectory()
+        if (e.isSymbolicLink()) {
+          try { isDir = fs.statSync(full).isDirectory() } catch { continue }
+        }
+        if (isDir) walk(full, depth + 1)
+      }
+    }
+    walk(root, 0)
     return out
   }),
 )
@@ -857,9 +985,134 @@ ipcMain.handle(
   }),
 )
 
+/* 记录「原路径 → 废纸篓内路径」，供 Ctrl+Z 撤销删除时把正确的废纸篓项交还 Finder 还原 */
+const trashMap = new Map<string, string>()
 ipcMain.handle('fs:trash', wrap(async (paths: string[]) => {
-  for (const p of paths) await shell.trashItem(p)
+  for (const p of paths) {
+    await shell.trashItem(p)
+    // 在废纸篓里定位刚移入的同名项，记录映射（Finder 还原需要废纸篓内的实际路径）
+    try {
+      const base = path.basename(p)
+      const trash = trashDirForPath(p)
+      let candidate = path.join(trash, base)
+      if (!fs.existsSync(candidate)) {
+        const stem = base.replace(/(\.[^.]+)?$/, '')
+        const ext = path.extname(base)
+        let i = 2
+        while (fs.existsSync(candidate = path.join(trash, `${stem} ${i++}${ext}`))) { /* find next */ }
+      }
+      if (fs.existsSync(candidate)) trashMap.set(candidate, p)
+    } catch { /* 映射失败不影响删除本身 */ }
+  }
   return true
+}))
+
+// 撤销删除：把最近移入废纸篓的项还原。传入原路径，内部换算成废纸篓路径交给 Finder。
+ipcMain.handle('fs:undoTrash', wrap(async (originals: string[]) => {
+  const restored: string[] = []
+  for (const original of originals) {
+    // 从映射里反查废纸篓路径
+    let trashed = ''
+    for (const [t, o] of trashMap) {
+      if (o === original) { trashed = t; break }
+    }
+    if (!trashed) {
+      // 兜底：尝试废纸篓同名项
+      const candidate = path.join(trashDirForPath(original), path.basename(original))
+      if (fs.existsSync(candidate)) trashed = candidate
+    }
+    if (!trashed) continue
+    const escaped = trashed.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+    await runAppleScript(`tell application "Finder" to restore (POSIX file "${escaped}")`)
+    trashMap.delete(trashed)
+    restored.push(original)
+  }
+  return restored
+}))
+
+/* 永久删除（Shift+Delete）：不进废纸篓，直接抹除。App 已获完全磁盘访问权限。
+   .app 是不透明目录包，Node 的 rm 偶发在包内最后一层目录留下 ENOTEMPTY；
+   这里逐项删除、失败不阻断其余项目，并为单项加系统 rm -rf 兜底与权限位修复。 */
+async function forceRemove(p: string): Promise<void> {
+  if (!p || p === path.parse(p).root) throw new Error('拒绝删除根目录')
+  const systemRemove = () => new Promise<Error | null>((resolve) => {
+    execFile('/bin/rm', ['-rf', '--', p], { timeout: 60000, maxBuffer: 1024 * 1024 }, (err) => resolve(err || null))
+  })
+  // .app 包内含大量小文件，系统 rm 比 Node 递归遍历快得多，优先使用
+  let err = await systemRemove()
+  if (!fs.existsSync(p)) return
+  if (err) {
+    await new Promise<void>((resolve) => {
+      execFile('/usr/bin/chflags', ['-R', 'nouchg,noschg', p], { timeout: 10000 }, () => resolve())
+    })
+    err = await systemRemove()
+    if (!fs.existsSync(p)) return
+    if (err) {
+      try { await fs.promises.rm(p, { recursive: true, force: true }) } catch { /* 已有错误信息 */ }
+    }
+  }
+  if (fs.existsSync(p)) throw err || new Error(`无法删除：${p}`)
+}
+
+ipcMain.handle('fs:deletePermanently', wrap(async (paths: string[]) => {
+  const failed: string[] = []
+  for (const p of paths) {
+    try { await forceRemove(p) }
+    catch (e: any) { failed.push(`${path.basename(p)}：${e?.message || e}`) }
+  }
+  if (failed.length) {
+    throw new Error(`${failed.length} 项删除失败：${failed.slice(0, 3).join('；')}${failed.length > 3 ? '…' : ''}`)
+  }
+  return true
+}))
+
+/* 清空废纸篓：同时清除启动卷 ~/.Trash 与所有外置卷 .Trashes/<uid> 下的内容（含隐藏项），
+   与 Windows「回收站」和 macOS Finder「清空废纸篓」一样跨卷生效，废纸篓目录本身保留。 */
+ipcMain.handle('fs:emptyTrash', wrap(async () => {
+  const failed: string[] = []
+  for (const trash of allTrashDirs()) {
+    let entries: string[] = []
+    try { entries = fs.readdirSync(trash) } catch { continue }
+    for (const name of entries) {
+      try { await forceRemove(path.join(trash, name)) }
+      catch (e: any) { failed.push(`${name}：${e?.message || e}`) }
+    }
+  }
+  if (failed.length) throw new Error(`${failed.length} 项无法清空：${failed.slice(0, 3).join('；')}${failed.length > 3 ? '…' : ''}`)
+  return true
+}))
+
+/* 从废纸篓还原到原位置：macOS 只有 Finder 记录了原路径，必须用 AppleScript 交给 Finder 还原。
+   这会向系统请求一次「控制 Finder」的自动化授权，属 macOS 硬限制。 */
+function runAppleScript(script: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile('osascript', ['-e', script], { timeout: 20000, maxBuffer: 2 * 1024 * 1024 }, (err, stdout, stderr) => {
+      const text = `${stdout || ''}`.trim()
+      if (err && !text) reject(new Error(`${stderr || err.message || ''}`.trim() || 'AppleScript 执行失败'))
+      else resolve(text)
+    })
+  })
+}
+ipcMain.handle('fs:trashRestore', wrap(async (paths: string[]) => {
+  const results: string[] = []
+  for (const p of paths) {
+    // Finder 的 POSIX file 需要转义双引号与反斜杠
+    const escaped = p.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+    try {
+      await runAppleScript(`tell application "Finder" to restore (POSIX file "${escaped}")`)
+      results.push(p)
+    } catch (e: any) {
+      throw new Error(`还原失败（需允许星云文件控制 Finder）：${e?.message || e}`)
+    }
+  }
+  return results
+}))
+
+/* 预检复制/移动的同名冲突：返回在 destDir 中已存在的 basename 列表（Windows 冲突对话框用） */
+ipcMain.handle('fs:checkConflicts', wrap((sources: string[], destDir: string) => {
+  return sources
+    .map((s) => path.basename(s))
+    .filter((name) => fs.existsSync(path.join(destDir, name)))
 }))
 
 ipcMain.handle('fs:copy', wrap(async (sources: string[], destDir: string) => {
@@ -894,7 +1147,7 @@ async function copyRecursive(src: string, dest: string): Promise<void> {
 }
 
 async function removeRecursive(p: string): Promise<void> {
-  await fs.promises.rm(p, { recursive: true, force: true })
+  await forceRemove(p)
 }
 
 ipcMain.handle('fs:open', wrap(async (p: string) => {
@@ -927,8 +1180,31 @@ ipcMain.handle('sys:writeClipboard', wrap((text: string) => {
   return true
 }))
 
-// 列出已安装应用（右键「打开方式」子菜单）
+// 列出已安装应用（兼容旧调用；「打开方式」已改为按文件类型精确查询）
 ipcMain.handle('sys:apps', wrap((): AppInfo[] => scanInstalledApps()))
+
+// 查询能打开指定文件的程序（Windows「打开方式」语义：只列能处理该文件类型的程序）
+ipcMain.handle('sys:appsForFile', wrap(async (p: string) => {
+  const helper = appsForFileHelper()
+  const result = await new Promise<{ apps: AppInfo[]; defaultBundleId: string }>((resolve) => {
+    execFile(helper, [p], { timeout: 8000, maxBuffer: 2 * 1024 * 1024 }, (err, stdout) => {
+      if (err && !stdout) { resolve({ apps: [], defaultBundleId: '' }); return }
+      const apps: AppInfo[] = []
+      let defaultBundleId = ''
+      for (const line of String(stdout || '').split('\n')) {
+        const parts = line.split('\t')
+        if (parts[0] === 'DEFAULT') defaultBundleId = parts[1] || ''
+        else if (parts[0] === 'APP' && parts.length >= 4) {
+          apps.push({ name: parts[1], path: parts[2], bundleId: parts[3] || '' })
+        }
+      }
+      resolve({ apps, defaultBundleId })
+    })
+  })
+  // 系统查询无结果时回退到全部应用，避免菜单为空
+  if (result.apps.length === 0) result.apps = scanInstalledApps()
+  return result
+}))
 
 // 在应用中打开（兼容 bundleId 形式，使用 open -a）
 ipcMain.handle('fs:openWithApp', wrap(async (p: string, appName: string) => {
@@ -1004,6 +1280,22 @@ ipcMain.handle('fs:compress', wrap(async (paths: string[]) => {
       else resolve(out)
     })
   })
+}))
+
+// 解压 ZIP 到指定目录（Windows「全部解压缩」）：优先 unzip，回退 ditto
+ipcMain.handle('fs:extract', wrap(async (archive: string, destDir: string) => {
+  if (!/\.zip$/i.test(archive)) throw new Error('仅支持解压 ZIP 压缩文件')
+  if (!fs.existsSync(archive)) throw new Error('压缩文件不存在')
+  fs.mkdirSync(destDir, { recursive: true })
+  const tryCmd = (cmd: string, args: string[]): Promise<boolean> => new Promise((resolve) => {
+    execFile(cmd, args, { timeout: 120000, maxBuffer: 10 * 1024 * 1024 }, (err) => resolve(!err))
+  })
+  // unzip -o 覆盖同名；-d 指定目标
+  if (await tryCmd('unzip', ['-o', '-q', archive, '-d', destDir])) return destDir
+  // ditto -x -k 保留资源分支
+  const ok = await tryCmd('ditto', ['-x', '-k', archive, destDir])
+  if (!ok) throw new Error('解压失败：压缩文件可能已损坏')
+  return destDir
 }))
 
 // 新建指定类型的文件（Office 文档会生成合法格式）

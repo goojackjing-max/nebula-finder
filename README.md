@@ -2,6 +2,8 @@
 
 类 Windows 资源管理器风格的 macOS 文件管理器，带磁盘容量图示化。
 
+当前版本：**v2.0.0**（2026-12-11），完整更新内容见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## 功能
 
 - **此电脑视图**：类似截图中的"设备和驱动器"，展示每个磁盘的容量进度条、`可用/共` 文字、使用百分比，顶部有总体使用环形图
@@ -26,7 +28,7 @@ npm start
 - `release/星云文件.dmg` —— 标准拖拽安装 DMG：双击挂载后，把「星云文件.app」拖进窗口里的「应用程序」快捷方式
 - `release/星云文件-安装包.pkg` —— macOS 安装包：双击按向导安装到 `/Applications`（未签名，首次可在右键菜单选「打开」）
 - `NebulaFinder.app` —— 已构建的应用包
-- 已安装到 `/Applications/星云文件.app`
+- 已安装到 `/Applications/NebulaFinder.app`（显示名称：星云文件）
 
 重新打包（基于本地 Electron，无需联网）：
 ```bash
@@ -42,7 +44,7 @@ ln -s /Applications "$STAGE/Applications"
 hdiutil create -volname "星云文件" -srcfolder "$STAGE" -ov -format UDZO "release/星云文件.dmg"
 
 rm "$STAGE/Applications"
-pkgbuild --root "$STAGE" --identifier com.nebula.finder --version 1.0.0 \
+pkgbuild --root "$STAGE" --identifier com.nebula.finder --version 2.0.0 \
   --install-location /Applications --ownership recommended "release/星云文件-安装包.pkg"
 ```
 

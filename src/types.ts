@@ -19,6 +19,11 @@ export interface FileEntry {
   ext: string
 }
 
+/** 递归搜索结果：额外带所在父目录 */
+export interface SearchResult extends FileEntry {
+  parent: string
+}
+
 export interface Locations {
   home: string
   desktop: string
@@ -52,6 +57,8 @@ export interface ContextMenuState {
   x: number
   y: number
   entry: FileEntry | null
+  /** 标签页列表下拉（点击标签栏的箭头时显示） */
+  tabList?: Array<{ id: number; title: string; active: boolean; index: number }>
 }
 
 export type FileStat = {
@@ -68,7 +75,18 @@ export type DialogState =
   | { type: 'newFile'; kind: string }
   | { type: 'rename'; entry: FileEntry }
   | { type: 'delete'; entries: FileEntry[] }
-  | { type: 'props'; stat: FileStat }
+  | { type: 'deletePermanent'; entries: FileEntry[] }
+  | { type: 'emptyTrash' }
+  | { type: 'props'; stat: FileStat; entries?: FileEntry[] }
+  | {
+      type: 'conflict'
+      /** 冲突项：同名文件的基本名 */
+      names: string[]
+      /** 源路径列表 */
+      sources: string[]
+      dest: string
+      mode: 'copy' | 'move'
+    }
   | { type: 'about' }
   | null
 
@@ -103,11 +121,13 @@ declare global {
         maximize(): Promise<void>
         close(): Promise<void>
         isMaximized(): Promise<boolean>
+        newWindow(path?: string): Promise<boolean>
       }
       system: {
         readClipboard(): Promise<string>
         writeClipboard(text: string): Promise<boolean>
         apps(): Promise<{ name: string; path: string; bundleId: string }[]>
+        appsForFile(path: string): Promise<{ apps: { name: string; path: string; bundleId: string }[]; defaultBundleId: string }>
         drives(): Promise<DriveInfo[]>
         eject(path: string): Promise<boolean>
         locations(): Promise<Locations>
@@ -122,12 +142,18 @@ declare global {
       }
       fs: {
         list(dir: string, showHidden?: boolean): Promise<FileEntry[]>
+        search(root: string, query: string, maxResults?: number): Promise<SearchResult[]>
         exists(p: string): Promise<boolean>
         shortcut(p: string): Promise<string>
         mkdir(parent: string, name: string): Promise<string>
         rename(oldPath: string, newName: string): Promise<string>
         trash(paths: string[]): Promise<boolean>
+        trashRestore(paths: string[]): Promise<string[]>
+        undoTrash(paths: string[]): Promise<string[]>
+        deletePermanently(paths: string[]): Promise<boolean>
+        emptyTrash(): Promise<boolean>
         copy(sources: string[], destDir: string): Promise<boolean>
+        checkConflicts(sources: string[], destDir: string): Promise<string[]>
         move(sources: string[], destDir: string): Promise<boolean>
         open(p: string): Promise<boolean>
         reveal(p: string): Promise<boolean>
@@ -135,6 +161,7 @@ declare global {
         openWith(p: string, appName: string): Promise<boolean>
         openTerminal(p: string): Promise<boolean>
         compress(paths: string[]): Promise<string>
+        extract(archive: string, destDir: string): Promise<string>
         newFile(parent: string, name: string, kind: string): Promise<string>
         stat(p: string): Promise<{ path: string; name: string; size: number; isDirectory: boolean; created: number; modified: number }>
         preview(p: string, ext: string): Promise<{ kind: 'none' | 'toolarge' | 'image' | 'text' | 'pdf'; data?: string }>

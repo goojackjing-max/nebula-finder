@@ -38,6 +38,8 @@ if command -v swiftc >/dev/null 2>&1; then
   chmod +x "$APP_RES/nebula_app_icon"
   swiftc "$ROOT/scripts/set_default_app.swift" -o "$APP_RES/nebula_set_default"
   chmod +x "$APP_RES/nebula_set_default"
+  swiftc "$ROOT/scripts/apps_for_file.swift" -o "$APP_RES/nebula_apps_for_file"
+  chmod +x "$APP_RES/nebula_apps_for_file"
 else
   echo "警告：未找到 swiftc，默认程序面板将提示用户手动设置" >&2
 fi

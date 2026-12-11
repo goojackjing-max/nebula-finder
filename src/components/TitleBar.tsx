@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Minus, Square, X, Search, Plus } from 'lucide-react'
+import { Minus, Square, X, Search, Plus, ChevronDown } from 'lucide-react'
 
 export interface TabInfo {
   id: number
@@ -15,12 +15,16 @@ interface Props {
   onSelectTab: (id: number) => void
   onNewTab: () => void
   onCloseTab: (id: number) => void
+  onMoveTab?: (fromId: number, toId: number) => void
+  onTabList?: (anchor: HTMLElement) => void
 }
 
 export default function TitleBar({
-  tabs, activeId, maximized, query, onQueryChange, onSelectTab, onNewTab, onCloseTab,
+  tabs, activeId, maximized, query, onQueryChange, onSelectTab, onNewTab, onCloseTab, onMoveTab, onTabList,
 }: Props) {
   const [focused, setFocused] = useState(false)
+  const [dragId, setDragId] = useState<number | null>(null)
+  const [overId, setOverId] = useState<number | null>(null)
 
   return (
     <div className="titlebar">
@@ -40,8 +44,25 @@ export default function TitleBar({
         {tabs.map((t) => (
           <div
             key={t.id}
-            className={`tab ${t.id === activeId ? 'active' : ''}`}
+            className={`tab ${t.id === activeId ? 'active' : ''} ${dragId === t.id ? 'dragging' : ''} ${overId === t.id ? 'drag-over' : ''}`}
+            draggable
+            onDragStart={(e) => {
+              setDragId(t.id)
+              e.dataTransfer.setData('text/nebula-tab', String(t.id))
+              e.dataTransfer.effectAllowed = 'move'
+            }}
+            onDragEnd={() => { setDragId(null); setOverId(null) }}
+            onDragOver={(e) => { if (dragId !== null && dragId !== t.id) { e.preventDefault(); setOverId(t.id) } }}
+            onDragLeave={() => setOverId((v) => v === t.id ? null : v)}
+            onDrop={(e) => {
+              e.preventDefault()
+              const from = dragId ?? Number(e.dataTransfer.getData('text/nebula-tab'))
+              if (Number.isFinite(from) && from !== t.id) onMoveTab?.(from, t.id)
+              setDragId(null); setOverId(null)
+            }}
             onClick={() => onSelectTab(t.id)}
+            onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); onCloseTab(t.id) } }}
+            title={t.title}
           >
             <span className="tab-glyph">◈</span>
             <span className="tab-label">{t.title}</span>
@@ -57,6 +78,11 @@ export default function TitleBar({
         <button className="tab-new" title="新建标签页 (⌘T)" onClick={onNewTab}>
           <Plus size={13} strokeWidth={2.2} />
         </button>
+        {onTabList && (
+          <button className="tab-list-btn" title="标签页列表" onClick={(e) => onTabList(e.currentTarget)}>
+            <ChevronDown size={12} />
+          </button>
+        )}
       </div>
 
       <div className={`titlebar-search ${focused ? 'focused' : ''}`}>
