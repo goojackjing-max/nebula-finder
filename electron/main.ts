@@ -574,6 +574,48 @@ ipcMain.handle(
   }),
 )
 
+// 废纸篓 ~/.Trash 受 macOS TCC 保护，需「完全磁盘访问权限」才能读取。
+// 这里做真实探测而非猜测：能列举即视为已授权。
+ipcMain.handle('system:trashAccess', wrap((trashPath?: string) => {
+  const target = trashPath || path.join(app.getPath('home'), '.Trash')
+  try {
+    fs.readdirSync(target)
+    return { readable: true, path: target }
+  } catch (e: any) {
+    return {
+      readable: false,
+      path: target,
+      reason: String(e?.code || e?.message || 'EPERM'),
+    }
+  }
+}))
+
+// 打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」面板，
+// 用户把星云文件加进去后需重启 App 才会生效。
+ipcMain.handle('system:openFullDiskAccess', wrap(() => {
+  const urls = [
+    'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles',
+    'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles',
+  ]
+  let lastErr: any
+  for (const u of urls) {
+    try {
+      shell.openExternal(u)
+      return true
+    } catch (e) { lastErr = e }
+  }
+  throw lastErr || new Error('无法打开系统设置')
+}))
+
+// 重启应用（授权完全磁盘访问后生效）
+ipcMain.handle('system:restart', wrap(() => {
+  setImmediate(() => {
+    app.relaunch()
+    app.exit(0)
+  })
+  return true
+}))
+
 ipcMain.handle('finder:status', wrap(() => readFinderStatus()))
 
 ipcMain.handle('finder:adopt', wrap(async () => {

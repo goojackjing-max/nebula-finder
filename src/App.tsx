@@ -10,6 +10,7 @@ import StatusBar from './components/StatusBar'
 import ContextMenu from './components/ContextMenu'
 import Dialogs from './components/Dialogs'
 import FinderSettings from './components/FinderSettings'
+import TrashDenied from './components/TrashDenied'
 import { DetailsPane, PreviewPane } from './components/Panes'
 import {
   THIS_PC,
@@ -50,6 +51,9 @@ export default function App() {
   const [showExt, setShowExt] = useState(true)
   const [detailsPane, setDetailsPane] = useState(false)
   const [previewPane, setPreviewPane] = useState(false)
+  /* 废纸篓被 TCC 拦截：记录权限被拒，展示引导页而非“此文件夹为空” */
+  const [trashDenied, setTrashDenied] = useState(false)
+  const [trashReason, setTrashReason] = useState('EPERM')
 
   /* 当前活动标签及其派生状态 */
   const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0]
@@ -165,18 +169,31 @@ export default function App() {
   }, [loadDrives])
 
   const loadEntries = useCallback(async (dir: string, hiddenOverride?: boolean) => {
-    if (dir === THIS_PC) { setEntries([]); return }
+    if (dir === THIS_PC) { setEntries([]); setTrashDenied(false); return }
     setLoading(true)
     try {
       const list = await window.nebula.fs.list(dir, hiddenOverride ?? showHidden)
       setEntries(list)
+      setTrashDenied(false)
     } catch (e: any) {
-      showToast(`无法打开文件夹：${e.message}`, 'error')
-      setEntries([])
+      // 废纸篓受 macOS TCC 保护：读取被拒时展示授权引导，不再误报“空文件夹”
+      const msg = String(e?.message || e || '')
+      const normalized = dir.replace(/\/+$/, '')
+      const isTrash = normalized === (locations?.trash || '').replace(/\/+$/, '')
+        || /\.Trash$/i.test(normalized) || normalized.includes('/.Trash/')
+      if (isTrash && /EPERM|EACCES|not permitted|permission/i.test(msg)) {
+        setTrashDenied(true)
+        setTrashReason(/EPERM|EACCES/.exec(msg)?.[0] || 'EPERM')
+        setEntries([])
+      } else {
+        setTrashDenied(false)
+        showToast(`无法打开文件夹：${e.message}`, 'error')
+        setEntries([])
+      }
     } finally {
       setLoading(false)
     }
-  }, [showToast, showHidden])
+  }, [showToast, showHidden, locations])
 
   /* 弹出外接磁盘：成功后刷新列表，并把停留在被弹出卷上的标签页带回“此电脑” */
   const handleEject = useCallback(async (drive: DriveInfo) => {
@@ -212,12 +229,15 @@ export default function App() {
         nextHistory = [...t.history.slice(0, t.histIdx + 1), target]
         nextIdx = nextHistory.length - 1
       }
-      const title = target === THIS_PC ? '此电脑' : (target.split('/').filter(Boolean).pop() || '此电脑')
+      const title = target === THIS_PC ? '此电脑'
+        : (locations?.trash && target.replace(/\/+$/, '') === locations.trash.replace(/\/+$/, ''))
+          ? '废纸篓'
+          : (target.split('/').filter(Boolean).pop() || '此电脑')
       return { path: target, history: nextHistory, histIdx: nextIdx, selected: new Set(), query: '', title }
     })
     loadEntries(target)
     if (target.startsWith('/Volumes')) loadDrives()
-  }, [patchTab, loadEntries, loadDrives])
+  }, [patchTab, loadEntries, loadDrives, locations])
 
   useEffect(() => { loadEntries(path) }, [path, activeTabId, loadEntries])
 
@@ -601,7 +621,9 @@ export default function App() {
         <Sidebar path={path} locations={locations} drives={drives} open={sidebarOpen} onNavigate={navigate} onDropInto={handleDrop} onEject={handleEject} width={sidebarWidth} onResizeStart={startSidebarResize} onOpenFinderSettings={() => setFinderOpen(true)} />
         <main className="content" onContextMenu={(e) => { e.preventDefault(); setCtxMenu({ x: e.clientX, y: e.clientY, entry: null }) }}>
           {loading && <div className="loading-bar" />}
-          {path === THIS_PC ? (
+          {trashDenied ? (
+            <TrashDenied reason={trashReason} onToast={showToast} />
+          ) : path === THIS_PC ? (
             <DriveGrid drives={drives} onOpen={(p) => navigate(p)} onEject={handleEject} />
           ) : (
             <FileView

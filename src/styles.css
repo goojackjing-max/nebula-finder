@@ -514,6 +514,28 @@ input { font-family: inherit; outline: none; }
 .col-type { width: 18%; color: #8b96a8 !important; }
 .col-size { width: 16%; text-align: right; }
 .list-name-cell { display: flex; align-items: center; gap: 8px; }
+/* ---------------- 废纸篓权限引导 ---------------- */
+.trash-denied { display: flex; align-items: center; justify-content: center; height: 100%; min-height: 320px; padding: 24px; }
+.trash-denied-card {
+  width: min(520px, 100%); padding: 30px 34px; text-align: center;
+  background: rgba(255,255,255,.55); border: 1px solid var(--glass-edge);
+  border-radius: 18px; box-shadow: var(--glass-shadow, 0 10px 40px rgba(30,60,100,.10));
+}
+.td-icon { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 66px; height: 66px; border-radius: 18px; color: #0a84ff; background: linear-gradient(160deg, rgba(10,132,255,.18), rgba(10,132,255,.06)); }
+.td-badge { position: absolute; right: -6px; bottom: -6px; display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 50%; color: #fff; background: #f59e0b; border: 2px solid #fff; }
+.trash-denied-card h2 { margin: 16px 0 8px; font-size: 17px; color: #1e293b; }
+.td-lead { margin: 0 auto 18px; max-width: 420px; font-size: 12.5px; line-height: 1.7; color: #64748b; }
+.td-lead strong { color: #0a84ff; }
+.td-steps { list-style: none; margin: 0 0 22px; padding: 0; text-align: left; }
+.td-steps li { display: flex; align-items: flex-start; gap: 10px; margin: 9px 0; font-size: 12px; line-height: 1.55; color: #475569; }
+.td-steps b { color: #1e293b; background: rgba(148,163,184,.2); padding: 1px 6px; border-radius: 5px; font-weight: 600; }
+.td-num { flex: 0 0 20px; height: 20px; display: flex; align-items: center; justify-content: center; border-radius: 50%; background: #0a84ff; color: #fff; font-size: 11px; font-weight: 600; }
+.td-actions { display: flex; gap: 10px; justify-content: center; }
+.td-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
+.td-reason { margin: 16px 0 0; font-size: 11px; color: #94a3b8; }
+.spin { animation: tdSpin 1s linear infinite; }
+@keyframes tdSpin { to { transform: rotate(360deg); } }
+
 .empty-folder { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; min-height: 320px; color: var(--text-3); cursor: default; }
 .empty-illustration { font-size: 70px; line-height: 1; color: rgba(140,160,190,.45); margin-bottom: 8px; }
 .empty-title { font-size: 15px; font-weight: 600; color: #64748b; }

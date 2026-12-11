@@ -111,6 +111,9 @@ declare global {
         drives(): Promise<DriveInfo[]>
         eject(path: string): Promise<boolean>
         locations(): Promise<Locations>
+        trashAccess(trashPath?: string): Promise<{ readable: boolean; path: string; reason?: string }>
+        openFullDiskAccess(): Promise<boolean>
+        restart(): Promise<boolean>
         finderStatus(): Promise<FinderStatus>
         adoptFinder(): Promise<{ output: string; status: FinderStatus }>
         restoreFinder(): Promise<{ output: string; status: FinderStatus }>

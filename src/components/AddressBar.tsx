@@ -30,6 +30,7 @@ function segmentLabel(seg: string, locations: Locations | null): string {
     [locations.pictures, '图片'],
     [locations.music, '音乐'],
     [locations.videos, '视频'],
+    [locations.trash, '废纸篓'],
     [locations.applications, '应用程序'],
   ]
   for (const [p, label] of pairs) if (seg === p) return label
@@ -54,11 +55,18 @@ export default function AddressBar({ path, locations, onNavigate, query, onQuery
     crumbs.push({ label: '此电脑', path: THIS_PC })
   } else {
     crumbs.push({ label: '此电脑', path: THIS_PC })
-    const parts = path.split('/').filter(Boolean)
-    let acc = ''
-    for (const part of parts) {
-      acc += `/${part}`
-      crumbs.push({ label: segmentLabel(acc, locations), path: acc })
+    const normalized = path.replace(/\/+$/, '')
+    // 废纸篓在 Windows/访达中是独立位置，面包屑直接显示「此电脑 › 废纸篓」，
+    // 不暴露 ~/.Trash 的完整路径链
+    if (locations?.trash && normalized === locations.trash.replace(/\/+$/, '')) {
+      crumbs.push({ label: '废纸篓', path: path })
+    } else {
+      const parts = path.split('/').filter(Boolean)
+      let acc = ''
+      for (const part of parts) {
+        acc += `/${part}`
+        crumbs.push({ label: segmentLabel(acc, locations), path: acc })
+      }
     }
   }
 

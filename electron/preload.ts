@@ -98,6 +98,9 @@ const api = {
         trash: string
         applications: string
       }>('system:locations'),
+    trashAccess: (trashPath?: string) => call<{ readable: boolean; path: string; reason?: string }>('system:trashAccess', trashPath),
+    openFullDiskAccess: () => call<boolean>('system:openFullDiskAccess'),
+    restart: () => call<boolean>('system:restart'),
     finderStatus: () => call<FinderStatus>('finder:status'),
     adoptFinder: () => call<{ output: string; status: FinderStatus }>('finder:adopt'),
     restoreFinder: () => call<{ output: string; status: FinderStatus }>('finder:restore'),
