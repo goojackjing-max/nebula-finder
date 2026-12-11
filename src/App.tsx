@@ -172,11 +172,24 @@ export default function App() {
     if (dir === THIS_PC) { setEntries([]); setTrashDenied(false); return }
     setLoading(true)
     try {
+      // 废纸篓受 macOS TCC 保护：先主动探测权限，不可读时展示授权引导。
+      // 不依赖 fs.list 是否抛错——macOS 上它被拒时可能静默返回空数组。
+      const normalized = dir.replace(/\/+$/, '')
+      const isTrash = normalized === (locations?.trash || '').replace(/\/+$/, '')
+        || /\.Trash$/i.test(normalized) || normalized.includes('/.Trash/')
+      if (isTrash) {
+        const access = await window.nebula.system.trashAccess(dir)
+        if (!access.readable) {
+          setTrashDenied(true)
+          setTrashReason(access.reason || 'EPERM')
+          setEntries([])
+          return
+        }
+      }
       const list = await window.nebula.fs.list(dir, hiddenOverride ?? showHidden)
       setEntries(list)
       setTrashDenied(false)
     } catch (e: any) {
-      // 废纸篓受 macOS TCC 保护：读取被拒时展示授权引导，不再误报“空文件夹”
       const msg = String(e?.message || e || '')
       const normalized = dir.replace(/\/+$/, '')
       const isTrash = normalized === (locations?.trash || '').replace(/\/+$/, '')
