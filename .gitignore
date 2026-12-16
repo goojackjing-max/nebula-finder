@@ -13,3 +13,8 @@ release/
 
 # 本机偏好缓存
 *.local
+
+# 签名证书与私钥（绝不入库，公开仓库会泄露签名身份）
+scripts/certs/
+# 编译产物（源码 .swift 会入库，二进制不入库）
+scripts/nebula_trash_intercept

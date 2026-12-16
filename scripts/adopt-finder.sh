@@ -17,7 +17,11 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUNDLE_ID="com.nebula.finder"
-if [ -d "/Applications/星云文件.app" ]; then
+# 必须优先指向 /Applications 的正式安装位置：注册到 DMG 挂载卷里的 App
+# 会在弹出磁盘后失效，系统随即回退访达（表现为“先弹访达再弹星云文件”）。
+if [ -d "/Applications/NebulaFinder.app" ]; then
+  APP_PATH="/Applications/NebulaFinder.app"
+elif [ -d "/Applications/星云文件.app" ]; then
   APP_PATH="/Applications/星云文件.app"
 else
   APP_PATH="$ROOT/NebulaFinder.app"

@@ -1,8 +1,14 @@
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import type { FileEntry, ViewMode, SortKey } from '../types'
 import FileIcon from './FileIcon'
 import { formatBytes, formatDate, extMetaLabel, sortEntries } from '../utils'
-import { hasDragging, setDraggingPaths, clearDraggingPaths, getDraggingPaths } from '../dragState'
+import { setDraggingPaths, clearDraggingPaths, getDraggingPaths, writeDragData, isNebulaDrag, pathsFromDragData } from '../dragState'
+
+/* 类型标签：.app 是 bundle 目录，但应显示"应用程序"而非"文件夹"，与访达一致。 */
+function typeLabel(e: FileEntry): string {
+  if (e.name.toLowerCase().endsWith('.app')) return '应用程序'
+  return e.isDirectory ? '文件夹' : extMetaLabel(e.ext)
+}
 
 interface Props {
   entries: FileEntry[]
@@ -120,7 +126,8 @@ export default function FileView({
   const colStyle = (key: string): React.CSSProperties => colWidths[key] ? { width: colWidths[key], minWidth: colWidths[key] } : {}
 
 
-  const sorted = sortEntries(entries, sortBy, sortAsc, query)
+  // 选中/悬停会频繁触发渲染；排序结果只在目录内容或排序条件变化时重算
+  const sorted = useMemo(() => sortEntries(entries, sortBy, sortAsc, query), [entries, sortBy, sortAsc, query])
 
   /* 拖拽起始：若拖的是已选中项则拖全部选中项，否则先选中当前项 */
   const onDragStart = (e: React.DragEvent, entry: FileEntry) => {
@@ -132,9 +139,7 @@ export default function FileView({
       paths = [entry.path]
     }
     setDraggingPaths(paths)
-    e.dataTransfer.effectAllowed = 'copyMove'
-    e.dataTransfer.setData('text/uri-list', paths.map((p) => `file://${p}`).join('\r\n'))
-    e.dataTransfer.setData('text/plain', paths.join('\n'))
+    writeDragData(e.dataTransfer, paths)
     setDraggingSelf(true)
   }
   const onDragEnd = () => {
@@ -146,8 +151,8 @@ export default function FileView({
   /* 文件夹作为放置目标 */
   const dropTargetProps = (entry: FileEntry) => entry.isDirectory ? {
     onDragOver: (e: React.DragEvent) => {
-      if (!hasDragging()) return
-      if (draggingPathsIncludeSelf(entry.path)) return
+      if (!isNebulaDrag(e.dataTransfer)) return
+      if (draggingPathsIncludeSelf(entry.path, e)) return
       e.preventDefault()
       e.stopPropagation()
       e.dataTransfer.dropEffect = 'move'
@@ -172,7 +177,7 @@ export default function FileView({
         onClick={onClearSelection}
         onContextMenu={(e) => onContextMenu(e, null)}
         onDragOver={(e) => {
-          if (!hasDragging()) return
+          if (!isNebulaDrag(e.dataTransfer)) return
           e.preventDefault()
           e.dataTransfer.dropEffect = 'move'
           setEmptyDragOver(true)
@@ -214,7 +219,7 @@ export default function FileView({
 
         onClick={onClearSelection}
         onContextMenu={(e) => onContextMenu(e, null)}
-        onDragOver={(e) => { if (hasDragging()) { e.preventDefault(); e.dataTransfer.dropEffect = 'move' } }}
+        onDragOver={(e) => { if (isNebulaDrag(e.dataTransfer)) { e.preventDefault(); e.dataTransfer.dropEffect = 'move' } }}
         onDrop={(e) => { e.preventDefault(); setDropDir(null); onDropInto('__current__', e) }}
       >
                 {sorted.map((entry) => (
@@ -224,7 +229,7 @@ export default function FileView({
               <FileIcon entry={entry} size={iconSize} selected={selected.has(entry.path)} />
             </div>
             <div className="grid-name">{displayName(entry.name, entry.isDirectory, showExt)}</div>
-            <div className="grid-meta">{entry.isDirectory ? '文件夹' : formatBytes(entry.size)}</div>
+            <div className="grid-meta">{entry.name.toLowerCase().endsWith('.app') ? '应用程序' : entry.isDirectory ? '文件夹' : formatBytes(entry.size)}</div>
           </button>
         ))}
       </div>
@@ -235,7 +240,7 @@ export default function FileView({
   if (view === 'tiles') {
     return (
       <div className="file-tiles" onClick={onClearSelection} onContextMenu={(e) => onContextMenu(e, null)}
-        onDragOver={(e) => { if (hasDragging()) { e.preventDefault(); e.dataTransfer.dropEffect = 'move' } }}
+        onDragOver={(e) => { if (isNebulaDrag(e.dataTransfer)) { e.preventDefault(); e.dataTransfer.dropEffect = 'move' } }}
         onDrop={(e) => { e.preventDefault(); setDropDir(null); onDropInto('__current__', e) }}>
                 {sorted.map((entry) => (
           <button key={entry.path} data-nf-item={entry.path} className={cls(entry, 'tile-item')} {...itemEvents(entry)}>
@@ -243,7 +248,7 @@ export default function FileView({
             <div className="tile-thumb"><FileIcon entry={entry} size={46} selected={selected.has(entry.path)} /></div>
             <div className="tile-info">
               <div className="tile-name">{displayName(entry.name, entry.isDirectory, showExt)}</div>
-              <div className="tile-type">{entry.isDirectory ? '文件夹' : extMetaLabel(entry.ext)}</div>
+              <div className="tile-type">{typeLabel(entry)}</div>
               <div className="tile-size">{entry.isDirectory ? '—' : formatBytes(entry.size)}</div>
             </div>
           </button>
@@ -256,7 +261,7 @@ export default function FileView({
   if (view === 'list') {
     return (
       <div className="file-listcompact-wrap" onClick={onClearSelection} onContextMenu={(e) => onContextMenu(e, null)}
-        onDragOver={(e) => { if (hasDragging()) { e.preventDefault(); e.dataTransfer.dropEffect = 'move' } }}
+        onDragOver={(e) => { if (isNebulaDrag(e.dataTransfer)) { e.preventDefault(); e.dataTransfer.dropEffect = 'move' } }}
         onDrop={(e) => { e.preventDefault(); setDropDir(null); onDropInto('__current__', e) }}>
                 <div className="file-listcompact">
           {sorted.map((entry) => (
@@ -283,7 +288,7 @@ export default function FileView({
       const d = new Date(e.mtime)
       return `${d.getFullYear()}年${d.getMonth() + 1}月`
     }
-    if (groupBy === 'type') return e.isDirectory ? '文件夹' : extMetaLabel(e.ext)
+    if (groupBy === 'type') return typeLabel(e)
     if (groupBy === 'size') {
       if (e.isDirectory) return '文件夹'
       const b = e.size
@@ -297,7 +302,7 @@ export default function FileView({
   let lastGroup = ''
   return (
     <div className="file-list-wrap" onClick={onClearSelection} onContextMenu={(e) => onContextMenu(e, null)}
-      onDragOver={(e) => { if (hasDragging()) { e.preventDefault(); e.dataTransfer.dropEffect = 'move' } }}
+      onDragOver={(e) => { if (isNebulaDrag(e.dataTransfer)) { e.preventDefault(); e.dataTransfer.dropEffect = 'move' } }}
       onDrop={(e) => { e.preventDefault(); setDropDir(null); onDropInto('__current__', e) }}>
             <table className={`file-list ${isContent ? 'content-list' : ''}`}>
         <thead onContextMenu={(e) => { e.preventDefault(); setColMenu({ x: e.clientX, y: e.clientY }) }}>
@@ -353,7 +358,7 @@ export default function FileView({
                   </span>
                 </td>
                 {cols.mtime && <td className="col-date">{formatDate(entry.mtime)}</td>}
-                {cols.type && <td className="col-type">{entry.isDirectory ? '文件夹' : extMetaLabel(entry.ext)}</td>}
+                {cols.type && <td className="col-type">{typeLabel(entry)}</td>}
                 {cols.size && <td className="col-size">{entry.isDirectory ? '—' : formatBytes(entry.size)}</td>}
                 {showLocation && <td className="col-location" title={(entry as any).parent || entry.path}>{(entry as any).parent || ''}</td>}
               </tr>
@@ -366,7 +371,11 @@ export default function FileView({
   )
 }
 
-/* 判断拖动的路径里是否已经包含目标文件夹自身（防止把文件夹拖进自己） */
-function draggingPathsIncludeSelf(destDir: string): boolean {
-  return getDraggingPaths().some((p) => p === destDir || destDir.startsWith(`${p}/`))
+/* 判断拖动的路径里是否已经包含目标文件夹自身（防止把文件夹拖进自己）。
+ * 同窗口用模块变量；跨窗口时 dragover 阶段无法读路径内容，宽松放行，
+ * 由 handleDrop 的 valid 过滤做最终兜底。 */
+function draggingPathsIncludeSelf(destDir: string, e?: React.DragEvent): boolean {
+  let paths = getDraggingPaths()
+  if (!paths.length && e) paths = pathsFromDragData(e.dataTransfer)
+  return paths.some((p) => p === destDir || destDir.startsWith(`${p}/`))
 }

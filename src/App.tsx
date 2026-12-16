@@ -19,7 +19,7 @@ import {
   type ClipboardState, type ContextMenuState, type DialogState, type ToastState,
 } from './types'
 import { parentPath, sortEntries } from './utils'
-import { getDraggingPaths, clearDraggingPaths } from './dragState'
+import { getDraggingPaths, clearDraggingPaths, pathsFromDragData } from './dragState'
 
 /* 每个标签页拥有独立的浏览状态（路径 / 历史 / 选中 / 搜索） */
 interface TabState {
@@ -39,6 +39,23 @@ const makeTab = (): TabState => ({
 })
 
 export default function App() {
+  // 渲染进程异常写入 crash.log，便于定位「闪退」根因（主进程日志看不到 React 内部错误）
+  useEffect(() => {
+    const onError = (e: ErrorEvent) => {
+      try { window.nebula.system.logRendererError?.(e.message || 'error', e.error?.stack || `${e.filename}:${e.lineno}`) } catch { /* ignore */ }
+    }
+    const onReject = (e: PromiseRejectionEvent) => {
+      const reason: any = e.reason
+      try { window.nebula.system.logRendererError?.(`unhandledrejection: ${reason?.message || reason}`, reason?.stack || '') } catch { /* ignore */ }
+    }
+    window.addEventListener('error', onError)
+    window.addEventListener('unhandledrejection', onReject)
+    return () => {
+      window.removeEventListener('error', onError)
+      window.removeEventListener('unhandledrejection', onReject)
+    }
+  }, [])
+
   const [tabs, setTabs] = useState<TabState[]>(() => [makeTab()])
   const [activeTabId, setActiveTabId] = useState<number>(1)
   const [entries, setEntries] = useState<FileEntry[]>([])
@@ -55,6 +72,8 @@ export default function App() {
   const [showHidden, setShowHidden] = useState(false)
   const [showExt, setShowExt] = useState(true)
   const [itemCheckboxes, setItemCheckboxes] = useState<boolean>(() => localStorage.getItem('nebula-item-checkboxes') === '1')
+  /* 下载完成后自动在星云文件里打开下载目录并定位新文件（绕过 Chrome 硬编码 Finder） */
+  const [downloadWatch, setDownloadWatch] = useState(true)
   const [detailsPane, setDetailsPane] = useState(false)
   const [previewPane, setPreviewPane] = useState(false)
   /* 递归搜索：query 非空时对当前目录及子目录搜索，结果独立于目录内容 */
@@ -133,6 +152,28 @@ export default function App() {
     })
   }, [])
 
+  /* 把标签拖出标签栏 → 吸附为独立新窗口（Windows 11 行为） */
+  const detachTab = useCallback((id: number, x?: number, y?: number) => {
+    const tab = tabs.find((t) => t.id === id)
+    if (!tab) return
+    // 「此电脑」是虚拟路径，新窗口用默认标签即可；真实目录则带入目标路径
+    const target = tab.path && tab.path !== THIS_PC ? tab.path : undefined
+    window.nebula.window.newWindow(target, x, y).catch(() => {})
+    // 从当前窗口移除该标签；至少保留一个（只剩一个时保留空壳，避免无标签窗口）
+    setTabs((prev) => {
+      if (prev.length <= 1) return prev
+      const idx = prev.findIndex((t) => t.id === id)
+      const next = prev.filter((t) => t.id !== id)
+      if (id === activeTabId) {
+        const target = next[Math.max(0, idx - 1)]
+        setActiveTabId(target.id)
+        setEntries([])
+      }
+      return next
+    })
+    setCtxMenu(null)
+  }, [tabs, activeTabId])
+
   /* 标签页列表下拉：快速在打开的标签之间切换 */
   const openTabList = useCallback((anchor: HTMLElement) => {
     const rect = anchor.getBoundingClientRect()
@@ -148,6 +189,11 @@ export default function App() {
   const [dialog, setDialog] = useState<DialogState>(null)
   const [dialogBusy, setDialogBusy] = useState(false)
   const [finderOpen, setFinderOpen] = useState(false)
+  /* 废纸篓事前拦截需要辅助功能权限；未授权时在主界面顶部显示醒目横幅引导，
+     不再藏在"默认文件管理器"深层面板里。用户可暂时关闭（本次会话不再提示）。 */
+  const [a11yBanner, setA11yBanner] = useState(false)
+  const [a11yBusy, setA11yBusy] = useState(false)
+  const [a11yGranted, setA11yGranted] = useState(false)
   const [optionsOpen, setOptionsOpen] = useState(false)
   const [toast, setToast] = useState<ToastState | null>(null)
   const [sidebarOpen, setSidebarOpen] = useState(true)
@@ -220,6 +266,80 @@ export default function App() {
     toastTimer.current = window.setTimeout(() => setToast(null), 3200)
   }, [])
 
+  /* 启动后检测辅助功能权限：未授权则显示横幅，引导用户一次性授权以彻底消除
+     点 Dock 废纸篓时访达闪现。已永久授权过则不再打扰。 */
+  useEffect(() => {
+    let alive = true
+    const check = () => {
+      // 只查横幅真正需要的两个轻量状态。旧的 finderStatus() 会连带跑
+      // LaunchServices 查询 + 系统文件查看器 helper + 60 秒超时的访达自动化探测，
+      // 启动时调用会拖慢首屏，甚至弹授权框。完整状态只在用户打开设置面板时按需读取。
+      Promise.all([
+        window.nebula.system.accessibilityStatus(),
+        window.nebula.system.finderGuardEnabled(),
+      ]).then(([ok, guard]) => {
+        if (!alive) return
+        setA11yGranted(ok)
+        // 真正零闪现需要一次性辅助功能授权。未授权时显示横幅引导用户点一次；
+        // 已授权或用户永久忽略则不再打扰。
+        if (ok) setA11yBanner(false)
+        else if (guard && localStorage.getItem('nebula-a11y-dismissed') !== '1') setA11yBanner(true)
+      }).catch(() => {})
+    }
+    const timer = window.setTimeout(check, 3500)
+    // 主进程轮询检测到授权状态变化会主动推送，立即同步（无需用户回来点按钮）
+    const off = window.nebula.onAccessibilityChanged?.((p) => {
+      if (!alive) return
+      setA11yGranted(p.authorized)
+      if (p.authorized) {
+        setA11yBanner(false)
+        showToast('授权成功，Dock 废纸篓现在将直接打开星云文件、不再闪访达', 'success')
+      }
+    })
+    return () => { alive = false; window.clearTimeout(timer); off?.() }
+  }, [showToast])
+
+  const handleA11yAuthorize = useCallback(async () => {
+    setA11yBusy(true)
+    try {
+      const ok = await window.nebula.system.requestAccessibility()
+      if (ok) {
+        setA11yGranted(true)
+        setA11yBanner(false)
+        showToast('辅助功能已授权，Dock 废纸篓将直接打开星云文件、不再闪访达', 'success')
+      } else {
+        showToast('已打开系统设置。在弹出的窗口里点「＋」添加星云文件并选「始终允许」，再逐条确认警告即可', 'info')
+      }
+    } catch (e: any) {
+      showToast(`授权失败：${e.message}`, 'error')
+    } finally {
+      setA11yBusy(false)
+    }
+  }, [showToast])
+
+  const handleA11yRecheck = useCallback(async () => {
+    setA11yBusy(true)
+    try {
+      const ok = await window.nebula.system.accessibilityStatus()
+      setA11yGranted(ok)
+      if (ok) {
+        setA11yBanner(false)
+        showToast('检测到授权已生效，废纸篓事前拦截已启用', 'success')
+      } else {
+        showToast('尚未检测到授权。请确认已在系统设置里点「＋」添加星云文件并选「始终允许」', 'info')
+      }
+    } catch (e: any) {
+      showToast(`检测失败：${e.message}`, 'error')
+    } finally {
+      setA11yBusy(false)
+    }
+  }, [showToast])
+
+  const dismissA11yBanner = useCallback(() => {
+    setA11yBanner(false)
+    try { localStorage.setItem('nebula-a11y-dismissed', '1') } catch { /* ignore */ }
+  }, [])
+
   const loadDrives = useCallback(async () => {
     try {
       const d = await window.nebula.system.drives()
@@ -246,12 +366,16 @@ export default function App() {
 
   useEffect(() => {
     window.nebula.system.locations().then(setLocations).catch(() => undefined)
-    window.nebula.system.apps().then(setApps).catch(() => undefined)
+    // 应用列表只用于右键「打开方式」兜底，推迟到首屏稳定后再扫描；
+    // 主进程也已加 5 分钟缓存，后续调用几乎零成本。
+    const appsTimer = window.setTimeout(() => {
+      window.nebula.system.apps().then(setApps).catch(() => undefined)
+    }, 1800)
     window.nebula.system.info().then((i) => setAppVersion(i.version)).catch(() => undefined)
     window.nebula.window.isMaximized().then(setMaximized).catch(() => undefined)
     loadDrives()
     const timer = window.setInterval(loadDrives, 30000)
-    return () => window.clearInterval(timer)
+    return () => { window.clearInterval(timer); window.clearTimeout(appsTimer) }
   }, [loadDrives])
 
   const loadEntries = useCallback(async (dir: string, hiddenOverride?: boolean) => {
@@ -267,7 +391,10 @@ export default function App() {
         const access = await window.nebula.system.trashAccess(dir)
         if (!access.readable) {
           setTrashDenied(true)
-          setTrashReason(access.reason || 'EPERM')
+          // 带上被 TCC 拦截的具体卷，便于用户知道文件在哪个盘（如 Data 盘）
+          setTrashReason(access.blockedPath
+            ? `${access.reason || 'EPERM'} · ${access.blockedPath}`
+            : (access.reason || 'EPERM'))
           setEntries([])
           return
         }
@@ -400,6 +527,94 @@ export default function App() {
     return () => off?.()
   }, [navigate])
 
+  // 外部请求在文件夹中显示文件（其他 App「在文件中显示」/ reveal）：
+  // 只打开父目录并选中高亮该文件，与 Windows「在文件夹中显示」一致。
+  // 不接管文件内容本身——文件继续用各自的默认程序打开（md→Typora、ts→VS Code 等）。
+  useEffect(() => {
+    const off = window.nebula.onOpenFileRequest?.((reqs) => {
+      const req = reqs.find((r) => r.dir && r.dir !== THIS_PC)
+      if (!req) return
+      const focus = req.select || ''
+      if (path === req.dir) {
+        if (focus) {
+          setFocusedPath(focus)
+          patchTab((t) => ({ selected: new Set([focus]) }))
+        }
+      } else {
+        const t = makeTab()
+        t.path = req.dir
+        t.history = [req.dir]
+        t.histIdx = 0
+        t.title = req.dir.split('/').filter(Boolean).pop() || '文件夹'
+        t.selected = focus ? new Set([focus]) : new Set()
+        setTabs((prev) => [...prev, t])
+        setActiveTabId(t.id)
+        setEntries([])
+        setFocusedPath(focus || null)
+      }
+    })
+    return () => off?.()
+  }, [path, patchTab])
+
+  // 从主进程读取「下载完成自动定位」开关状态
+  useEffect(() => {
+    window.nebula.system.downloadWatchEnabled?.().then(setDownloadWatch).catch(() => undefined)
+  }, [])
+
+  // 下载完成后：自动打开下载文件夹，选中并定位到新文件。
+  // 这是绕开 macOS「Chrome 在 Finder 中显示」硬编码的可控做法：
+  // 当前已在下载目录则就地选中；否则新开标签页，避免打断用户正在浏览的位置。
+  useEffect(() => {
+    const off = window.nebula.onDownloadComplete?.((filePath: string) => {
+      if (!filePath || !downloadWatch) return
+      const dir = parentPath(filePath)
+      if (!dir) return
+      const name = filePath.split('/').pop() || filePath
+      setView('details')
+      if (path === dir) {
+        setFocusedPath(filePath)
+        patchTab((t) => ({ selected: new Set([filePath]) }))
+      } else {
+        const t = makeTab()
+        t.path = dir
+        t.history = [dir]
+        t.histIdx = 0
+        t.title = dir.split('/').filter(Boolean).pop() || '下载'
+        t.selected = new Set([filePath])
+        setTabs((prev) => [...prev, t])
+        setActiveTabId(t.id)
+        setEntries([])
+        setFocusedPath(filePath)
+      }
+      showToast(`下载完成：${name}`, 'success')
+    })
+    return () => off?.()
+  }, [downloadWatch, path, patchTab, showToast])
+
+  // 访达守卫：某 App 唤起访达打开文件夹/定位文件时，主进程转到这里。
+  // 在星云文件里打开同一位置并选中，行为与 Windows「在文件夹中显示」一致。
+  useEffect(() => {
+    const off = window.nebula.onRedirectFromFinder?.(({ path: dir, selected }) => {
+      if (!dir) return
+      const focus = selected || ''
+      if (path === dir) {
+        if (focus) { setFocusedPath(focus); patchTab((t) => ({ selected: new Set([focus]) })) }
+      } else {
+        const t = makeTab()
+        t.path = dir
+        t.history = [dir]
+        t.histIdx = 0
+        t.title = dir.split('/').filter(Boolean).pop() || '文件夹'
+        t.selected = focus ? new Set([focus]) : new Set()
+        setTabs((prev) => [...prev, t])
+        setActiveTabId(t.id)
+        setEntries([])
+        if (focus) setFocusedPath(focus)
+      }
+    })
+    return () => off?.()
+  }, [path, patchTab])
+
   // 卷插入/弹出后主进程会发通知：立刻刷新磁盘列表；若当前所在卷已消失，退回“此电脑”
   useEffect(() => {
     const off = window.nebula.onVolumesChanged?.(() => {
@@ -439,6 +654,12 @@ export default function App() {
   }, [path, loadEntries, loadDrives, showToast])
 
   const openEntry = useCallback(async (entry: FileEntry) => {
+    // .app 是 bundle 目录，但双击应交给系统启动（安装/运行），不能进入包内部。
+    if (entry.name.toLowerCase().endsWith('.app')) {
+      try { await window.nebula.fs.open(entry.path) }
+      catch (e: any) { showToast(`无法打开应用：${e.message}`, 'error') }
+      return
+    }
     if (entry.isDirectory) navigate(entry.path)
     else {
       try { await window.nebula.fs.open(entry.path) }
@@ -510,7 +731,11 @@ export default function App() {
    * 修饰键：按住 Ctrl（Windows）/ Option(mac) 强制复制，否则同盘移动、跨盘复制。
    * destDir === '__current__' 表示落在当前文件夹空白处（视线内拖放，通常忽略）。 */
   const handleDrop = useCallback(async (destDir: string, e: React.DragEvent) => {
-    const paths = getDraggingPaths()
+    // 跨窗口时本进程 draggingPaths 为空，必须从 dataTransfer 读（drop 阶段可读）。
+    // 同窗口优先用模块变量（信息最完整），再兜底 dataTransfer。
+    let paths = getDraggingPaths()
+    const fromData = pathsFromDragData(e.dataTransfer)
+    if (!paths.length) paths = fromData
     clearDraggingPaths()
     if (!paths.length) return
     e.preventDefault()
@@ -1004,11 +1229,12 @@ export default function App() {
         if (last) patchTab({ selected: new Set([last.path]) })
         return
       }
-      if (e.key === ' ' && focusedPath) {
+      if (e.key === ' ') {
+        // macOS Finder 习惯：空格调出系统原生 Quick Look 预览（不接管文件内容本身）
         e.preventDefault()
-        const hit = new Set(selected)
-        if (hit.has(focusedPath)) hit.delete(focusedPath); else hit.add(focusedPath)
-        patchTab({ selected: hit })
+        const targets = selectedEntries.length ? selectedEntries.map((x) => x.path)
+          : (focusedPath ? [focusedPath] : [])
+        if (targets.length) window.nebula.fs.quickLook?.(targets).catch?.(() => undefined)
         return
       }
       // 键入字母/数字跳转到同名开头文件（单字符、无修饰键）
@@ -1082,6 +1308,14 @@ export default function App() {
     )
   }, [locations])
 
+  // 所有 IPC 监听器都在上面的 useEffect 中注册。React 按声明顺序执行 useEffect，
+  // 本 effect 位于最后，再用 setTimeout(0) 推到下一轮事件循环，确保所有监听器都已就绪。
+  // 此时通知主进程 flush 待转接队列（废纸篓/外部路径），避免首次转接因监听未注册而丢失。
+  useEffect(() => {
+    const t = window.setTimeout(() => { window.nebula.rendererReady?.() }, 0)
+    return () => window.clearTimeout(t)
+  }, [])
+
   const title = path === THIS_PC ? '此电脑' : path.split('/').filter(Boolean).pop() || '主文件夹'
 
   return (
@@ -1097,7 +1331,22 @@ export default function App() {
         onCloseTab={closeTab}
         onMoveTab={moveTab}
         onTabList={openTabList}
+        onDetachTab={detachTab}
       />
+      {a11yBanner && (
+        <div className="a11y-banner">
+          <span className="a11y-banner-icon">🛡️</span>
+          <div className="a11y-banner-text">
+            <strong>让 Dock 废纸篓直接打开星云文件，不再闪出访达</strong>
+            <span>一次性授权即可永久零闪现：点「立即授权」打开系统设置 → 隐私与安全 → 「系统与App保护覆盖」→ 点「＋」→ 按 ⌘⇧G 输入 /Applications/NebulaFinder.app → 打开 → 在警告里点「允许」，确认权限为「控制整台Mac和所有App」（约 9 次确认属正常）。完成后自动生效，无需回来操作、无需重启。老版本系统直接在辅助功能列表勾选即可。</span>
+          </div>
+          <button className="a11y-banner-btn" onClick={handleA11yAuthorize} disabled={a11yBusy}>
+            {a11yBusy ? '处理中…' : '立即授权'}
+          </button>
+          <button className="a11y-banner-recheck" onClick={handleA11yRecheck} disabled={a11yBusy}>重新检测</button>
+          <button className="a11y-banner-close" onClick={dismissA11yBanner} aria-label="暂时关闭">×</button>
+        </div>
+      )}
       {/* Windows 11 顺序：标签栏 → 地址栏（导航按钮） → 命令栏 */}
       <AddressBar
         path={path} locations={locations} onNavigate={navigate} query={query} onQueryChange={(q) => patchTab({ query: q })}
@@ -1249,10 +1498,16 @@ export default function App() {
         itemCheckboxes={itemCheckboxes}
         sidebarOpen={sidebarOpen}
         view={view}
+        downloadWatch={downloadWatch}
         onToggleHidden={() => { const v = !showHidden; setShowHidden(v); loadEntries(path, v) }}
         onToggleExt={() => setShowExt((v) => !v)}
         onToggleItemCheckboxes={() => { const v = !itemCheckboxes; setItemCheckboxes(v); try { localStorage.setItem('nebula-item-checkboxes', v ? '1' : '0') } catch { /* ignore */ } }}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        onToggleDownloadWatch={() => {
+          const v = !downloadWatch
+          setDownloadWatch(v)
+          window.nebula.system.setDownloadWatch?.(v).catch(() => undefined)
+        }}
         onViewChange={setView}
       />
       {toast && (

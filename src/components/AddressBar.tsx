@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ChevronRight, HardDrive, Home, ChevronDown, Search, ArrowLeft, ArrowRight, ArrowUp, RotateCw, CornerDownLeft, Folder } from 'lucide-react'
 import type { Locations } from '../types'
 import { THIS_PC } from '../types'
-import { hasDragging } from '../dragState'
+import { isNebulaDrag } from '../dragState'
 
 interface Props {
   path: string
@@ -209,7 +209,7 @@ export default function AddressBar({ path, locations, onNavigate, query, onQuery
                 onClick={() => onNavigate(c.path)}
                 title={c.path === THIS_PC ? undefined : c.path}
                 onDragOver={(e) => {
-                  if (!hasDragging() || c.path === THIS_PC) return
+                  if (!isNebulaDrag(e.dataTransfer) || c.path === THIS_PC) return
                   e.preventDefault()
                   e.dataTransfer.dropEffect = 'move'
                   setDropCrumb(c.path)

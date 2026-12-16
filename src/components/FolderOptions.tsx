@@ -11,10 +11,12 @@ interface Props {
   itemCheckboxes: boolean
   sidebarOpen: boolean
   view: ViewMode
+  downloadWatch: boolean
   onToggleHidden: () => void
   onToggleExt: () => void
   onToggleItemCheckboxes: () => void
   onToggleSidebar: () => void
+  onToggleDownloadWatch: () => void
   onViewChange: (v: ViewMode) => void
 }
 
@@ -27,8 +29,8 @@ const viewLabels: Record<ViewMode, string> = {
 
 /* Windows 风格「文件夹选项」：集中管理显示开关与默认视图 */
 export default function FolderOptions({
-  open, onClose, onToast, showHidden, showExt, itemCheckboxes, sidebarOpen, view,
-  onToggleHidden, onToggleExt, onToggleItemCheckboxes, onToggleSidebar, onViewChange,
+  open, onClose, onToast, showHidden, showExt, itemCheckboxes, sidebarOpen, view, downloadWatch,
+  onToggleHidden, onToggleExt, onToggleItemCheckboxes, onToggleSidebar, onToggleDownloadWatch, onViewChange,
 }: Props) {
   const [tab, setTab] = useState<Tab>('view')
   if (!open) return null
@@ -62,6 +64,9 @@ export default function FolderOptions({
                 <span>在同一窗口中打开每个文件夹（使用标签页）</span>
               </label>
               <p className="opt-hint">星云文件使用标签页在同一窗口浏览多个文件夹，可用 Ctrl/⌘+T 新建标签页、Ctrl/⌘+N 新建窗口。</p>
+              <div className="opt-group-title" style={{ marginTop: 16 }}>下载完成后</div>
+              <CheckRow label="下载完成后自动打开下载文件夹并定位新文件" checked={downloadWatch} onChange={onToggleDownloadWatch} />
+              <p className="opt-hint">开启后，从浏览器下载的文件一落盘，星云文件就会自动切到详细信息视图、打开「下载」文件夹并选中新文件。macOS 不允许第三方接管 Chrome 的「在 Finder 中显示」按钮，此功能用下载目录感知实现同等效果。</p>
             </div>
           )}
           {tab === 'view' && (

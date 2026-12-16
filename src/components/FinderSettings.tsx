@@ -122,6 +122,58 @@ export default function FinderSettings({ open, onClose, onToast }: Props) {
     }
   }
 
+  const toggleGuard = async () => {
+    if (!status) return
+    setBusy(true)
+    try {
+      const enabled = await window.nebula.system.setFinderGuard(!status.guardEnabled)
+      setStatus({ ...status, guardEnabled: enabled })
+      onToast(enabled ? '访达守卫已开启' : '访达守卫已关闭', 'success')
+    } catch (e: any) {
+      onToast(`设置访达守卫失败：${e.message}`, 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const requestAutomation = async () => {
+    setBusy(true)
+    try {
+      // 该检测会真实执行一次 AppleScript 访问访达，首次会弹出系统授权框
+      const r = await window.nebula.system.finderAutomationStatus()
+      if (r.authorized) {
+        setStatus((s) => s ? { ...s, guardAuthorized: true } : s)
+        onToast('访达控制授权已就绪，废纸篓/文件夹将自动转到星云文件', 'success')
+      } else {
+        onToast('请在弹出的系统窗口中点「允许」，然后重试', 'error')
+      }
+    } catch (e: any) {
+      onToast(`检测授权失败：${e.message}`, 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const requestA11y = async () => {
+    setBusy(true)
+    try {
+      // 触发系统授权弹窗（系统设置 → 隐私与安全性 → 辅助功能）
+      const ok = await window.nebula.system.requestAccessibility()
+      setStatus((s) => s ? { ...s, accessibilityAuthorized: ok } : s)
+      if (ok) {
+        // 授权成功后重新加载状态，让 trashTapActive 反映真实值
+        await load()
+        onToast('辅助功能已授权，Dock 废纸篓将直接打开星云文件、不再闪访达', 'success')
+      } else {
+        onToast('已打开系统设置：在新版窗口点「＋」添加星云文件并选「始终允许」，再确认警告；完成后自动生效', 'info')
+      }
+    } catch (e: any) {
+      onToast(`授权失败：${e.message}`, 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const openFinder = async () => {
     if (!home) return
     try {
@@ -170,7 +222,38 @@ export default function FinderSettings({ open, onClose, onToast }: Props) {
             </div>
           </div>
 
-          <p className="finder-note">Dock 里的访达图标、桌面与系统文件面板仍由访达提供，这是 macOS 限制。修改“在访达中显示”后，需要重启已打开的应用才会生效。</p>
+          <div className="finder-guard-block">
+            <label className="finder-autostart">
+              <input type="checkbox" checked={!!status?.guardEnabled} disabled={busy || !status} onChange={toggleGuard} />
+              <span><strong>访达守卫</strong>：任何程序唤起访达打开文件夹或定位文件时，自动转到星云文件</span>
+            </label>
+            <div className="finder-guard-auth">
+              <span className={status?.guardAuthorized ? 'ok' : ''}>
+                {status?.guardAuthorized ? <CheckCircle2 size={13} /> : <XCircle size={13} />}
+                {status ? (status.guardAuthorized ? '访达控制已授权' : '访达控制未授权') : '检测中…'}
+              </span>
+              {status && !status.guardAuthorized && (
+                <button className="finder-link" onClick={requestAutomation} disabled={busy}>授权控制访达</button>
+              )}
+            </div>
+            <p className="finder-guard-hint">守卫需要一次「星云文件控制访达」授权：点上方按钮后，系统弹窗请选“允许”。开启后，即使某个程序仍用旧方式打开访达，也会立即转到星云文件。</p>
+          </div>
+
+          <div className="finder-guard-block finder-trash-tap">
+            <div className="finder-guard-auth">
+              <span className={status?.accessibilityAuthorized ? 'ok' : ''}>
+                {status?.accessibilityAuthorized ? <CheckCircle2 size={13} /> : <XCircle size={13} />}
+                {status ? (status.trashTapActive ? '废纸篓零闪现已生效' : status.accessibilityAuthorized ? '已授权，拦截启动中…' : '废纸篓零闪现未授权') : '检测中…'}
+              </span>
+              {status?.trashTapActive && <span className="finder-tap-active">运行中</span>}
+              {status && !status.accessibilityAuthorized && (
+                <button className="finder-link" onClick={requestA11y} disabled={busy}>立即授权（零闪现）</button>
+              )}
+            </div>
+            <p className="finder-guard-hint">点 Dock 废纸篓时 macOS 会强行打开访达。要真正做到「访达完全不出现」，需一次性授权「辅助功能」——授权后星云文件在点击瞬间就拦下事件，访达根本不会被唤起（真正零闪现，一次授权永久有效）。点上方按钮会打开系统设置 → 隐私与安全 → 「系统与App保护覆盖」：点「＋」→ 按 ⌘⇧G 输入 /Applications/NebulaFinder.app → 打开 → 在弹窗点「允许」并确认警告。授权后自动生效，无需回来操作。未授权时会自动退回到「访达刚出现就极速关掉」的兜底方案。</p>
+          </div>
+
+          <p className="finder-note">Dock 里的访达图标、桌面与系统“打开/保存”面板仍由访达提供，这是 macOS 限制，任何第三方软件都无法替换。上面的守卫会接管“程序唤起访达浏览文件”这一最常用入口。</p>
 
           <label className="finder-autostart">
             <input type="checkbox" checked={!!status?.autostart} disabled={busy || !status} onChange={toggleAutostart} />
@@ -193,9 +276,10 @@ export default function FinderSettings({ open, onClose, onToast }: Props) {
           {status && !status.folderHandlerSupported && (
             <div className="finder-help finder-help-neutral">
               <strong>当前 macOS 版本的文件夹入口</strong>
-              <p>macOS {status.macOSVersion} 的“显示简介”不再提供文件夹「打开方式」。星云文件已写入系统文件查看器（NSFileViewer + public.folder）：支持该入口的 App 会把“在访达中显示”交给星云文件；桌面、系统打开／保存窗口和普通文件夹双击仍由访达处理。</p>
+              <p>macOS {status.macOSVersion} 的“显示简介”不再提供文件夹「打开方式」。星云文件已写入系统文件查看器（NSFileViewer）：磁盘双击可交给星云文件；但普通文件夹由系统固定为访达，程序无法修改（系统返回 -50）。</p>
+              <p><strong>关于 Chrome 下载：</strong>Chrome 的「在 Finder 中显示」和系统的保存面板都是 macOS 硬编码，任何第三方软件都无法接管。星云文件改用「下载目录感知」实现同等效果——下载一完成就自动打开下载文件夹并定位到新文件。可在「文件夹选项 → 常规」中开关。</p>
               <p>{status.fileViewerEnabled
-                ? '如果双击文件夹仍是访达，重新登录或重启后再试。'
+                ? '如果磁盘双击仍是访达，重新登录或重启后再试。'
                 : '请点击右下角「设为默认程序」开启系统文件查看器。'}</p>
             </div>
           )}

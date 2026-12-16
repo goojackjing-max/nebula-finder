@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, shell, dialog, clipboard, nativeImage, screen } from 'electron'
+import { app, BrowserWindow, ipcMain, shell, dialog, clipboard, nativeImage, screen, systemPreferences } from 'electron'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { execFile, execFileSync } from 'node:child_process'
@@ -10,8 +10,13 @@ interface AppInfo {
   bundleId: string
 }
 
-// 扫描本机已安装应用，供右键「打开方式」使用
+// 扫描本机已安装应用，供右键「打开方式」使用。
+// 缓存结果：启动阶段不再重复读取所有 .app 的 Info.plist（应用多时明显拖慢首屏）。
+let installedAppsCache: { at: number; apps: AppInfo[] } | null = null
 function scanInstalledApps(): AppInfo[] {
+  if (installedAppsCache && Date.now() - installedAppsCache.at < 5 * 60 * 1000) {
+    return installedAppsCache.apps
+  }
   const dirs = ['/Applications', path.join(app.getPath('home'), 'Applications')]
   const found = new Map<string, AppInfo>()
   for (const dir of dirs) {
@@ -31,42 +36,134 @@ function scanInstalledApps(): AppInfo[] {
       found.set(name, { name, path: full, bundleId })
     }
   }
-  return [...found.values()].sort((a, b) => a.name.localeCompare(b.name, 'en'))
+  const apps = [...found.values()].sort((a, b) => a.name.localeCompare(b.name, 'en'))
+  installedAppsCache = { at: Date.now(), apps }
+  return apps
 }
 
 const isDev = process.env.NODE_ENV === 'development'
 let mainWindow: BrowserWindow | null = null
 
-/* 外部打开文件夹：访达双击文件夹 / open -a NebulaFinder <path> 时传入的路径。
-   macOS 在应用尚未 ready 时也可能触发 open-file，故先缓存，等窗口加载完成后再转发。 */
-let pendingOpenPaths: string[] = []
+/* 外部打开：访达双击文件夹 / open -a NebulaFinder <path> / 其他 App 的「在文件中显示」
+   都通过 open-file 传入路径。macOS 在 ready 之前也可能触发，故先缓存，等窗口加载完成后再转发。
+   - 目录：打开该文件夹
+   - 文件：打开父目录并选中该文件，同时开启预览窗格显示内容（一次操作同时满足「定位」与「打开内容」） */
+interface OpenRequest { dir: string; select?: string }
+let pendingOpenPaths: string[] = []          // 兼容：纯目录
+let pendingFileRequests: OpenRequest[] = []  // 文件（定位+预览）
+// 访达转接（含 Dock 废纸篓）在窗口重建时走专用队列，窗口加载完后以
+// app:redirectFromFinder 送出，行为与窗口已存在时完全一致——修复"第一次点
+// 废纸篓没到位"（旧实现误塞进 pendingOpenPaths，走 navigate 导致失效）。
+let pendingRedirects: { path: string; selected: string }[] = []
 
+function nfLog(msg: string) {
+  try { fs.appendFileSync(path.join(app.getPath('userData'), 'openfile.log'), `[${new Date().toISOString()}] ${msg}\n`) } catch { /* ignore */ }
+}
+
+/* 访达守卫专项日志：单独文件，便于确认 Dock 废纸篓/唤起事件是否真的触发与转接 */
+function guardLog(msg: string) {
+  try { fs.appendFileSync(path.join(app.getPath('userData'), 'guard.log'), `[${new Date().toISOString()}] ${msg}\n`) } catch { /* ignore */ }
+}
+
+/* 崩溃/异常日志：应用闪退后可在本文件看到最后一次异常的完整堆栈 */
+function crashLog(tag: string, detail: string) {
+  try {
+    fs.appendFileSync(
+      path.join(app.getPath('userData'), 'crash.log'),
+      `[${new Date().toISOString()}] ${tag}: ${detail}\n`,
+    )
+  } catch { /* ignore */ }
+}
+process.on('uncaughtException', (e: any) => {
+  crashLog('uncaughtException', `${e?.message || e}\n${e?.stack || ''}`)
+})
+process.on('unhandledRejection', (e: any) => {
+  crashLog('unhandledRejection', `${e?.message || e}\n${e?.stack || ''}`)
+})
+ipcMain.on('system:logRendererError', (_e, payload: { message?: string; stack?: string }) => {
+  crashLog('renderer', `${payload?.message || ''}\n${payload?.stack || ''}`)
+})
+
+/* macOS 一次「在文件中显示」常同时走 argv 与 open-file 事件两条路，
+   导致同一路径重复入队、界面重复开标签。用最近入队时间对同路径去重。 */
+const lastQueuedAt = new Map<string, number>()
 function queueOpenPath(p: string) {
   if (!p) return
+  const now = Date.now()
+  const last = lastQueuedAt.get(p) || 0
+  if (now - last < 1500) { nfLog(`queueOpenPath 去重: ${p}`); return }
+  lastQueuedAt.set(p, now)
+  nfLog(`queueOpenPath RAW: ${p}`)
   try {
-    // 归一化：仅接受存在的目录；文件则定位到其父目录
     const st = fs.statSync(p)
-    const target = st.isDirectory() ? p : path.dirname(p)
-    pendingOpenPaths.push(target)
-  } catch {
+    if (st.isDirectory()) {
+      nfLog(`  -> 目录 ${p}`)
+      pendingOpenPaths.push(p)
+    } else {
+      nfLog(`  -> 文件 ${p}`)
+      pendingFileRequests.push({ dir: path.dirname(p), select: p })
+    }
+  } catch (e: any) {
+    nfLog(`  -> stat失败 ${e?.code || e}`)
     pendingOpenPaths.push(p)
   }
   flushOpenPaths()
 }
 
 function flushOpenPaths() {
-  if (!mainWindow || !mainWindow.webContents || pendingOpenPaths.length === 0) return
-  if (!mainWindow.webContents.isLoadingMainFrame()) {
-    const paths = pendingOpenPaths.slice()
-    pendingOpenPaths = []
-    mainWindow.webContents.send('app:openPaths', paths)
+  // 窗口在加载/销毁过程中，webContents.send 会抛异常；以前这里没有防护，
+  // 外部 App 在冷启动瞬间传入 DMG/文件时可能把主进程带崩。
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  const wc = mainWindow.webContents
+  if (!wc || wc.isDestroyed() || wc.isLoadingMainFrame()) return
+  try {
+    if (pendingFileRequests.length) {
+      const reqs = pendingFileRequests.slice()
+      pendingFileRequests = []
+      nfLog(`  -> send app:openFileRequest ${JSON.stringify(reqs)}`)
+      wc.send('app:openFileRequest', reqs)
+    }
+    if (pendingOpenPaths.length) {
+      const paths = pendingOpenPaths.slice()
+      pendingOpenPaths = []
+      nfLog(`  -> send app:openPaths ${JSON.stringify(paths)}`)
+      wc.send('app:openPaths', paths)
+    }
+    if (pendingRedirects.length) {
+      const rs = pendingRedirects.slice()
+      pendingRedirects = []
+      for (const r of rs) {
+        nfLog(`  -> send app:redirectFromFinder ${JSON.stringify(r)}`)
+        wc.send('app:redirectFromFinder', r)
+      }
+    }
+  } catch (e: any) {
+    crashLog('flushOpenPaths', `${e?.message || e}\n${e?.stack || ''}`)
+  }
+  // 外部请求必须把窗口激活置前，否则用户看不到任何反应
+  try {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+  } catch (e: any) {
+    crashLog('flushOpenPaths.focus', e?.message || String(e))
   }
 }
 
 // open-file 事件必须在 ready 之前注册，避免冷启动时丢失第一个路径
 app.on('open-file', (event, filePath) => {
+  nfLog(`EVENT open-file: ${filePath}`)
   event.preventDefault()
   queueOpenPath(filePath)
+})
+
+// macOS「在文件中显示」交给第三方查看器时，个别系统版本发 open-url(file://)
+app.on('open-url', (event, url) => {
+  nfLog(`EVENT open-url: ${url}`)
+  if (url.startsWith('file://')) {
+    event.preventDefault()
+    try { queueOpenPath(decodeURIComponent(url.slice(7)).split('#')[0]) } catch { /* ignore */ }
+  }
 })
 
 
@@ -103,6 +200,12 @@ interface FinderStatus {
   macOSVersion: string
   autostart: boolean
   appBundle: string
+  guardEnabled: boolean
+  guardAuthorized: boolean
+  /** 辅助功能权限（Dock 废纸篓事前拦截所需） */
+  accessibilityAuthorized: boolean
+  /** 废纸篓事前拦截 helper 是否已启动 */
+  trashTapActive: boolean
 }
 
 function finderAppBundle(): string {
@@ -330,9 +433,11 @@ function macOSMajor(): number {
 }
 
 async function readFinderStatus(): Promise<FinderStatus> {
-  const [output, viewer] = await Promise.all([
+  const [output, viewer, automation, a11y] = await Promise.all([
     runLaunchServices(['query', ...FINDER_UTIS]),
     runFileViewer(['status']),
+    Promise.resolve().then(() => finderAutomationStatus()),
+    accessibilityStatus(),
   ])
   const handlers: Record<string, string> = {}
   for (const line of output.split('\n')) {
@@ -349,6 +454,10 @@ async function readFinderStatus(): Promise<FinderStatus> {
     macOSVersion: process.getSystemVersion(),
     autostart: fs.existsSync(launchAgentPath()),
     appBundle: finderAppBundle(),
+    guardEnabled: isGuardEnabled(),
+    guardAuthorized: automation.authorized,
+    accessibilityAuthorized: a11y,
+    trashTapActive: trashTapActive,
   }
 }
 
@@ -372,6 +481,589 @@ function watchVolumes() {
     /* 某些系统不允许 watch /Volumes，轮询兜底 */
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* 下载完成感知                                                          */
+/* macOS 的 Chrome「在 Finder 中显示」由系统硬编码调用 Finder，第三方无法接管；
+   保存面板 NSSavePanel 也是系统级面板。为让下载后仍能用本软件查看，这里主动
+   监听「下载」目录：识别浏览器临时文件（.crdownload/.download/.part 等）消失，
+   或新文件落盘且大小稳定后，广播给窗口自动打开下载目录并选中新文件。 */
+let downloadsWatcher: fs.FSWatcher | null = null
+let downloadsPoll: NodeJS.Timeout | null = null
+const partialExts = ['.crdownload', '.download', '.part', '.tmp', '.~part', '.download.part']
+const isPartial = (name: string) => partialExts.some((e) => name.toLowerCase().endsWith(e))
+
+function isDownloadsEnabled(): boolean {
+  try {
+    return fs.readFileSync(path.join(app.getPath('userData'), 'download-watch.json'), 'utf8').indexOf('false') < 0
+  } catch { return true }
+}
+
+let lastNotifiedPath = ''
+let lastNotifiedAt = 0
+function notifyDownloadComplete(filePath: string) {
+  if (!isDownloadsEnabled()) return
+  // 去重：watch 事件与轮询可能同时命中同一文件，3 秒内不重复通知
+  const now = Date.now()
+  if (filePath === lastNotifiedPath && now - lastNotifiedAt < 3000) return
+  lastNotifiedPath = filePath
+  lastNotifiedAt = now
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send('app:downloadComplete', filePath)
+  }
+}
+
+let downloadsWatchStarted = false
+function watchDownloads() {
+  // 每个 BrowserWindow 加载完成都会调用；只启动一次，避免多窗口时重复 watch + 重复 5 秒轮询
+  if (downloadsWatchStarted) return
+  downloadsWatchStarted = true
+  const dir = app.getPath('downloads')
+  // 记录已知文件 + 大小，用于区分“已存在文件被改动”和“真正的新下载”
+  let known = new Map<string, number>()
+  const snapshot = () => {
+    const next = new Map<string, number>()
+    try {
+      for (const name of fs.readdirSync(dir)) {
+        if (isPartial(name)) continue
+        try { next.set(name, fs.statSync(path.join(dir, name)).size) } catch { /* ignore */ }
+      }
+    } catch { /* 目录不可读 */ }
+    return next
+  }
+  known = snapshot()
+
+  const check = () => {
+    const current = snapshot()
+    const candidates: string[] = []
+    for (const [name, size] of current) {
+      if (!known.has(name)) candidates.push(name)          // 全新文件
+      else if (known.get(name) !== size) candidates.push(name) // 大小变化（覆盖下载）
+    }
+    known = current
+    if (!candidates.length) return
+    // 过滤掉刚出现就立刻被删的临时项，取最近修改的一个作为“刚下载完成”的文件
+    let newest: { path: string; mtime: number } | null = null
+    for (const name of candidates) {
+      const full = path.join(dir, name)
+      try {
+        const st = fs.statSync(full)
+        if (!newest || st.mtimeMs > newest.mtime) newest = { path: full, mtime: st.mtimeMs }
+      } catch { /* ignore */ }
+    }
+    if (newest && Date.now() - newest.mtime < 120000) notifyDownloadComplete(newest.path)
+  }
+
+  try {
+    downloadsWatcher = fs.watch(dir, () => {
+      // 浏览器下载时连续写入，防抖 800ms 避免把中间状态当成完成
+      if (downloadsPoll) clearTimeout(downloadsPoll)
+      downloadsPoll = setTimeout(check, 800)
+    })
+    downloadsWatcher.on('error', () => { /* 轮询兜底 */ })
+  } catch { /* 部分系统不允许 watch，用轮询兜底 */ }
+
+  // 5 秒轮询兜底：fs.watch 在某些文件系统/沙盒下不触发
+  const timer = setInterval(check, 5000)
+  timer.unref?.()
+}
+
+ipcMain.handle('system:setDownloadWatch', wrap((enabled: boolean) => {
+  fs.mkdirSync(app.getPath('userData'), { recursive: true })
+  fs.writeFileSync(path.join(app.getPath('userData'), 'download-watch.json'), JSON.stringify({ enabled }), 'utf8')
+  return enabled
+}))
+
+ipcMain.handle('system:downloadWatchEnabled', wrap(() => isDownloadsEnabled()))
+
+/* ------------------------------------------------------------------ */
+/* 访达守卫：拦住「别的 App 唤起访达打开文件夹/定位文件」                    */
+/* ------------------------------------------------------------------ */
+/* 机制：Swift helper 监听访达激活事件（公开 API，无需授权）。一旦访达被唤起，
+   主进程用 AppleScript 读它的前台窗口路径与选中项（归属本 App 的自动化授权），
+   交给界面在星云文件里打开并选中，然后关掉访达那个窗口。
+   这样即使某 App 硬编码走访达，用户看到的仍是星云文件。
+   注意：Dock 访达图标、桌面图标、系统打开/保存面板无法拦截（macOS 硬限制）。 */
+import { spawn as spawnChild, type ChildProcess } from 'node:child_process'
+
+let guardChild: ChildProcess | null = null
+let guardBusyUntil = 0
+let guardEnabledCache: boolean | null = null
+let guardPollTimer: NodeJS.Timeout | null = null
+let lastRedirectedPath = ''
+let lastRedirectAt = 0
+
+/* Dock 废纸篓「事前拦截」helper：CGEventTap 在点击瞬间吞掉事件，
+   访达根本不会被唤起，从根上消除"先弹访达再弹星云文件"的闪烁。
+   需辅助功能权限；未授权时 helper 输出 NEED_A11Y 并等待授权。 */
+let trashTapChild: ChildProcess | null = null
+let trashTapStarting = false
+let trashTapActive = false   // 仅当 helper 输出 TAP_OK（tap 真正建成）才为 true
+let accessibilityCache: boolean | null = null
+
+function trashTapHelper(): string {
+  const packaged = path.join(process.resourcesPath, 'nebula_trash_intercept')
+  if (fs.existsSync(packaged)) return packaged
+  const devBinary = path.join(__dirname, '../scripts/nebula_trash_intercept')
+  if (fs.existsSync(devBinary)) return devBinary
+  const src = path.join(__dirname, '../scripts/trash_intercept.swift')
+  if (fs.existsSync(src)) {
+    const out = path.join(app.getPath('temp'), 'nebula_trash_intercept')
+    try { execFileSync('swiftc', [src, '-o', out], { timeout: 30000, stdio: 'ignore' }) } catch { return '' }
+    return out
+  }
+  return ''
+}
+
+/* Dock 透明拦截层：零 TCC 授权兜底。
+   辅助功能授权在 macOS 27 上可能随时掉线，CGEventTap 一失效，用户点废纸篓
+   就会先闪一下访达窗口。透明窗口属于本 App 自己，不依赖任何权限，点击落在
+   废纸篓区域时直接被它消费，访达根本不会被唤起。与事件 tap 并存：tap 生效时
+   事件在 tap 层已被吞掉，窗口收不到；tap 失效时由窗口兜底。 */
+let dockOverlayChild: ChildProcess | null = null
+function dockOverlayHelper(): string {
+  const packaged = path.join(process.resourcesPath, 'nebula_dock_overlay')
+  if (fs.existsSync(packaged)) return packaged
+  const devBinary = path.join(__dirname, '../scripts/nebula_dock_overlay')
+  if (fs.existsSync(devBinary)) return devBinary
+  const src = path.join(__dirname, '../scripts/dock_overlay.swift')
+  if (fs.existsSync(src)) {
+    const out = path.join(app.getPath('temp'), 'nebula_dock_overlay')
+    try { execFileSync('swiftc', [src, '-o', out], { timeout: 30000, stdio: 'ignore' }) } catch { return '' }
+    return out
+  }
+  return ''
+}
+
+function startDockOverlay() {
+  if (process.platform !== 'darwin') return
+  if (dockOverlayChild && !dockOverlayChild.killed) return
+  const helper = dockOverlayHelper()
+  if (!helper || !fs.existsSync(helper)) return
+  try {
+    dockOverlayChild = spawnChild(helper, [], { stdio: ['ignore', 'pipe', 'ignore'] })
+    let buf = ''
+    dockOverlayChild.stdout?.on('data', (chunk: Buffer) => {
+      buf += chunk.toString()
+      const lines = buf.split('\n')
+      buf = lines.pop() || ''
+      for (const line of lines) {
+        const s = line.trim()
+        if (s.startsWith('DOCK_OVERLAY_READY')) guardLog(`Dock 透明拦截层：已覆盖 ${s.split(' ').slice(1).join(' ')}`)
+        if (s.startsWith('DOCK_OVERLAY_CLICK')) {
+          guardLog(`Dock 透明拦截层：点中废纸篓 ${s.split(' ').slice(1).join(' ')}（访达未被唤起）`)
+          openNebulaTrash()
+        }
+      }
+    })
+    dockOverlayChild.on('error', () => { dockOverlayChild = null })
+    dockOverlayChild.on('exit', () => {
+      dockOverlayChild = null
+      // 透明度窗口意外退出时立即重建，避免拦截出现空窗
+      setTimeout(() => startDockOverlay(), 800)
+    })
+  } catch { dockOverlayChild = null }
+}
+
+function stopDockOverlay() {
+  try { dockOverlayChild?.kill() } catch { /* ignore */ }
+  dockOverlayChild = null
+}
+
+/* 检测辅助功能权限。
+   用 Electron 官方 systemPreferences.isTrustedAccessibilityClient —— 它检查的是
+   本 App（responsible process）的 TCC 授权，与真正跑 CGEventTap 的 helper 同源，
+   比旧的 `swift -e` 临时进程可靠（临时进程身份不同，会误判）。
+   macOS 27 上即使 helper 尚未重启，主 App 一旦被授权即返回 true。 */
+function accessibilityStatus(): Promise<boolean> {
+  let ok = false
+  try { ok = systemPreferences.isTrustedAccessibilityClient(false) } catch { ok = false }
+  accessibilityCache = ok
+  return Promise.resolve(ok)
+}
+
+/* 打开系统设置的辅助功能页。
+   macOS 26/27 的 Deep Link 结构变了，按版本依次尝试，直到有一个成功。 */
+function openAccessibilityPane() {
+  const links = macOSMajor() >= 26
+    ? [
+        'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility',
+        'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+      ]
+    : ['x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility']
+  for (const link of links) {
+    try { shell.openExternal(link); return } catch { /* 试下一个 */ }
+  }
+}
+
+/* 请求辅助功能权限：
+   1) 官方 API isTrustedAccessibilityClient(true) 触发系统授权对话框——这是唯一
+      能让 macOS 把「星云文件」写入 TCC 辅助功能授权记录的正规入口；
+   2) 同时打开系统设置对应面板，macOS 27 上用户需在弹窗里点「+」添加本 App、
+      选「始终允许」，并逐条确认红色警告（约 9 次点击，属正常流程）；
+   3) 不阻塞等待：下面的 a11yPollTimer 每 1.5 秒复查一次，用户一授权就自动
+      启动拦截 helper 并通知界面收起横幅，无需回来点任何按钮、无需重启。 */
+function requestAccessibility(): Promise<boolean> {
+  let ok = false
+  try { ok = systemPreferences.isTrustedAccessibilityClient(true) } catch { ok = false }
+  openAccessibilityPane()
+  accessibilityCache = ok
+  if (ok) startTrashTap()
+  return Promise.resolve(ok)
+}
+
+/* 授权状态轮询：用户在系统设置里完成授权的瞬间即被检测到，
+   自动拉起废纸篓事前拦截，并向界面推送状态变化。 */
+let a11yPollTimer: NodeJS.Timeout | null = null
+function startAccessibilityPolling() {
+  if (a11yPollTimer) return
+  a11yPollTimer = setInterval(() => {
+    let ok = false
+    try { ok = systemPreferences.isTrustedAccessibilityClient(false) } catch { ok = false }
+    if (ok === accessibilityCache) return
+    accessibilityCache = ok
+    guardLog(`辅助功能授权状态变化：${ok ? '已授权' : '未授权'}`)
+    if (ok) {
+      // 主 App 刚拿到辅助功能授权：必须杀掉旧的 NEED_A11Y helper 再重启，
+      // 否则 startTrashTap 看到旧进程还在会直接 return，helper 永远卡在等待循环。
+      stopTrashTap()
+      startTrashTap()
+    }
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send('app:accessibilityChanged', { authorized: ok })
+      }
+    }
+  }, 1500)
+  a11yPollTimer.unref?.()
+}
+
+/* 把「打开某个目录并选中」可靠地送到界面——关键：窗口可能全部被关闭（用户
+   只关窗口、App 仍在 Dock 后台运行）。此时 getAllWindows() 为空，直接 send
+   会石沉大海，表现就是"点废纸篓打不开"。这里先确保至少有一个窗口，再把请求
+   放进 pending 队列，等新窗口 did-finish-load 时由 flushOpenPaths 转发。 */
+function ensureWindowAndRedirect(target: string, selected: string) {
+  const wins = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && !w.webContents.isDestroyed())
+  if (wins.length === 0) {
+    guardLog(`无窗口，重建窗口后再转接 -> ${target}`)
+    // 走专用 redirect 队列，窗口加载完后以 app:redirectFromFinder 送出，
+    // 与窗口已存在时的行为完全一致（新建 tab + 正确切到废纸篓视图）。
+    pendingRedirects.push({ path: target, selected })
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow = null
+    createWindow()
+    // 新窗口 did-finish-load 会调 flushOpenPaths()，把上面的 pending 请求送出去
+    return false
+  }
+  for (const win of wins) {
+    win.webContents.send('app:redirectFromFinder', { path: target, selected })
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+  }
+  return true
+}
+
+/* 直接打开星云文件废纸篓（点击 Dock 废纸篓被拦截后的处理）。
+   不再经过访达，因此没有任何闪烁。 */
+function openNebulaTrash() {
+  try {
+    const trash = path.join(app.getPath('home'), '.Trash')
+    const now = Date.now()
+    // 与事后守卫共用去重，避免和 poll/helper 的转接叠加
+    const signature = `${trash}\n`
+    if (signature === lastRedirectedPath && now - lastRedirectAt < 2500) return
+    lastRedirectedPath = signature
+    lastRedirectAt = now
+    guardBusyUntil = now + 1500
+    if (!fs.existsSync(trash)) return
+    guardLog(`[trashTap] 拦截点击 -> 星云文件废纸篓 ${trash}`)
+    ensureWindowAndRedirect(trash, '')
+  } catch (e: any) {
+    crashLog('openNebulaTrash', `${e?.message || e}\n${e?.stack || ''}`)
+  }
+}
+
+function startTrashTap() {
+  if (process.platform !== 'darwin') return
+  if (!isGuardEnabled()) return
+  if (trashTapChild && !trashTapChild.killed) return
+  // 总是启动 helper：辅助功能权限由 helper 自身的 AXIsProcessTrusted() 判断，
+  // 未授权时它输出 NEED_A11Y 并每 2 秒重试，用户授权后自动进入 TAP_OK，
+  // 无需重启 App。这里不要用 swift -e 预检测——预检测失败会导致 helper
+  // 根本不启动，等待授权的循环也就永远不会跑。
+  const helper = trashTapHelper()
+  if (!helper || !fs.existsSync(helper)) return
+  try {
+    trashTapChild = spawnChild(helper, [], { stdio: ['ignore', 'pipe', 'ignore'] })
+    let buf = ''
+    trashTapChild.stdout?.on('data', (chunk: Buffer) => {
+      buf += chunk.toString()
+      const lines = buf.split('\n')
+      buf = lines.pop() || ''
+      for (const line of lines) {
+        const s = line.trim()
+        // TAP_OK / A11Y_GRANTED 是 tap 真正建成的强证据，可确认授权；
+        // NEED_A11Y 不反向覆盖——helper 刚启动的时序迟滞可能误报，
+        // 权威状态以主进程 systemPreferences 为准（见 a11yPollTimer）。
+        if (s === 'TAP_OK') { accessibilityCache = true; trashTapActive = true; guardLog('废纸篓事前拦截：TAP_OK 已生效') }
+        if (s === 'NEED_A11Y') { trashTapActive = false; guardLog('废纸篓事前拦截：NEED_A11Y 等待授权') }
+        if (s === 'A11Y_GRANTED') { accessibilityCache = true; guardLog('废纸篓事前拦截：辅助功能已授予') }
+        if (s === 'TAP_REENABLED') guardLog('废纸篓事前拦截：tap 被系统禁用后已重启用')
+        if (s === 'TAP_FAILED') { trashTapActive = false; guardLog('废纸篓事前拦截：TAP_FAILED') }
+        if (s.startsWith('TRASH_CLICKED')) {
+          guardLog(`废纸篓事前拦截：${s}（访达未被唤起）`)
+          openNebulaTrash()
+        }
+      }
+    })
+    trashTapChild.on('error', () => { trashTapChild = null })
+    // helper 退出不再清空授权状态：权限属于主 App（由 systemPreferences 判定），
+    // 与 helper 进程存活无关。清空会让界面误报"未授权"并弹横幅。
+    trashTapChild.on('exit', () => { trashTapChild = null })
+  } catch { trashTapChild = null }
+}
+
+function stopTrashTap() {
+  try { trashTapChild?.kill() } catch { /* ignore */ }
+  trashTapChild = null
+  trashTapActive = false
+}
+
+function isGuardEnabled(): boolean {
+  if (guardEnabledCache !== null) return guardEnabledCache
+  try {
+    const raw = fs.readFileSync(path.join(app.getPath('userData'), 'finder-guard.json'), 'utf8')
+    guardEnabledCache = raw.indexOf('false') < 0
+  } catch { guardEnabledCache = true }
+  return guardEnabledCache!
+}
+
+/* 检测本 App 是否已获「控制访达」授权：试读一次访达窗口数量。
+   -1743=用户拒绝、-1744=需要授权、-10004=权限违例，均视为未授权。 */
+function finderAutomationStatus(): Promise<{ authorized: boolean; error?: string }> {
+  return new Promise((resolve) => {
+    // 超时放宽到 60 秒：首次调用会弹系统授权框，给用户足够时间点击"允许"
+    execFile('osascript', ['-e', 'tell application "Finder" to get count of windows'], { timeout: 60000 }, (err, stdout, stderr) => {
+      if (!err) { resolve({ authorized: true }); return }
+      resolve({ authorized: false, error: `${stderr || err.message || ''}`.trim() })
+    })
+  })
+}
+
+/* 读取访达前台窗口路径与选中项，并在同一次 AppleScript 调用里立即隐藏访达。
+   关键点：Dock 废纸篓/唤起访达时窗口会先绘制出来，过去"先读再隐藏"中间隔了
+   一次 IPC 往返，用户能看到访达闪现。这里把 hide 放进同一条脚本，读到的
+   瞬间访达就已隐藏，界面上来不及显示旧的访达窗口。 */
+function readFinderFrontAndHide(): Promise<{ path: string; selected: string; remaining?: number } | null> {
+  // 注意：Finder 是系统特殊进程，`tell Finder to hide` 不会关掉它的浏览窗口
+  // （实测视频里访达废纸篓窗口始终停在屏幕中央）。必须用 `close front Finder window`
+  // 真正关掉那个窗口，星云文件才能稳定置前。close 后窗口数会减少，helper/poll 的
+  // 去重与 guardBusyUntil 会挡掉关窗引起的连锁激活。
+  const script = `with timeout of 3 seconds
+  tell application "Finder"
+    try
+      if frontmost and (count of Finder windows) > 0 then
+        set fw to front Finder window
+        set p to ""
+        try
+          set p to POSIX path of (target of fw as alias)
+        end try
+        if p is "" then
+          try
+            set p to POSIX path of ((target of fw) as text)
+          end try
+        end if
+        set sel to ""
+        try
+          set theSel to selection
+          if (count of theSel) > 0 then set sel to POSIX path of (item 1 of theSel as alias)
+        end try
+        -- 真正关闭访达前台窗口（hide 对 Finder 无效）
+        try
+          close fw
+        end try
+        set remaining to (count of Finder windows)
+        return p & linefeed & sel & linefeed & remaining
+      end if
+    end try
+  end tell
+end timeout
+return ""`
+  return new Promise((resolve) => {
+    execFile('osascript', ['-e', script], { timeout: 8000, maxBuffer: 1024 * 256 }, (err, stdout) => {
+      if (err) { guardLog(`readFinderFrontAndHide ERR: ${err.message}`); resolve(null); return }
+      // 脚本返回 path & linefeed & sel & linefeed & remaining。sel 常为空，
+      // 必须保留空行按位置取值，不能用 filter(Boolean)（会把空 sel 挤掉导致错位）。
+      const lines = `${stdout || ''}`.split('\n').map((s) => s.trim())
+      if (!lines[0]) { resolve(null); return }
+      const selected = lines[1] || ''
+      const remainingRaw = (lines[2] || '').trim()
+      const remaining = remainingRaw !== '' && !isNaN(Number(remainingRaw)) ? Number(remainingRaw) : undefined
+      guardLog(`读访达窗口: path=${lines[0]} 选中=${selected || '(无)'} 关闭后剩余窗口=${remaining ?? '?'}`)
+      resolve({ path: lines[0], selected, remaining })
+    })
+  })
+}
+
+/* 把读到的访达前台位置转到星云文件（访达已在 readFinderFrontAndHide 中隐藏） */
+function applyFinderFront(front: { path: string; selected: string } | null, from: string) {
+  if (!front || !front.path) { guardLog(`[${from}] 空路径，跳过`); return }
+  const now = Date.now()
+  // 去重：同一路径短时间内不重复转接（避免关窗连锁触发的循环）
+  const signature = `${front.path}\n${front.selected || ''}`
+  if (signature === lastRedirectedPath && now - lastRedirectAt < 4000) {
+    guardLog(`[${from}] 去重跳过 ${front.path}`)
+    return
+  }
+  lastRedirectedPath = signature
+  lastRedirectAt = Date.now()
+  let target = front.path
+  let selected = front.selected
+  try {
+    if (fs.existsSync(target) && !fs.statSync(target).isDirectory()) {
+      selected = target
+      target = path.dirname(target)
+    }
+  } catch { /* 保持原样 */ }
+  if (!fs.existsSync(target)) { guardLog(`[${from}] 路径不存在 ${target}`); return }
+  guardLog(`[${from}] 转接 -> ${target} 选中=${selected || '(无)'}`)
+  ensureWindowAndRedirect(target, selected)
+  guardBusyUntil = Date.now() + 1200
+}
+
+/* 访达被唤起时转接：立即隐藏访达并读路径 → 通知界面打开。
+   immediate 来自 helper 的激活信号；轮询是兜底。读到空路径会短间隔重试，
+   因为 Dock 废纸篓点击瞬间访达窗口可能还没建好。 */
+async function redirectFromFinder(immediate = false) {
+  try {
+    const now = Date.now()
+    if (!isGuardEnabled() || now < guardBusyUntil) return
+    const from = immediate ? 'helper' : 'poll'
+    // 首次立即读，随后补 2 次（间隔 180ms）：覆盖窗口晚于激活信号出现的情况。
+    // 未读到访达前台窗口是绝大多数轮询的常态（用户正在用星云文件），静默返回即可，
+    // 不写日志，避免 guard.log 被每 250ms 刷屏。
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const front = await readFinderFrontAndHide()
+      if (front && front.path) {
+        guardBusyUntil = Date.now() + 1200
+        applyFinderFront(front, from)
+        return
+      }
+      if (attempt < 2) await new Promise((r) => setTimeout(r, 180))
+    }
+  } catch (e: any) {
+    crashLog('redirectFromFinder', `${e?.message || e}\n${e?.stack || ''}`)
+  }
+}
+
+function finderGuardHelper(): string {
+  const packaged = path.join(process.resourcesPath, 'nebula_finder_guard')
+  if (fs.existsSync(packaged)) return packaged
+  const devBinary = path.join(__dirname, '../scripts/nebula_finder_guard')
+  if (fs.existsSync(devBinary)) return devBinary
+  const src = path.join(__dirname, '../scripts/finder_guard.swift')
+  if (fs.existsSync(src)) {
+    const out = path.join(app.getPath('temp'), 'nebula_finder_guard')
+    try { execFileSync('swiftc', [src, '-o', out], { timeout: 30000, stdio: 'ignore' }) } catch { return '' }
+    return out
+  }
+  return ''
+}
+
+function startFinderGuard() {
+  if (process.platform !== 'darwin' || !isGuardEnabled()) return
+
+  // ===== 事前拦截（CGEventTap）优先：唯一能做到真正零闪现的路径 =====
+  // 实测用户系统辅助功能已授权（AXIsProcessTrusted=true，helper 直跑 TAP_OK），
+  // 此时点击 Dock 废纸篓的瞬间就把事件吞掉，访达根本不会被唤起——零闪现。
+  // helper 自己会尝试建 tap：授权成功=TAP_OK 进入零闪现；未授权=NEED_A11Y 静默重试。
+  // 不再用 systemPreferences 前置判断（它与 helper 的 TCC 身份可能不一致而误判）。
+  startTrashTap()
+
+  // ===== 事后极速守卫：事前拦截的兜底 =====
+  // CGWindowList 高频检测 + 进程内预编译 AppleScript，访达窗口刚出现就关掉。
+  // 仅当事前拦截没拦住（或用户未授权）时才由它接管。
+  if (guardChild && !guardChild.killed) return
+  const helper = finderGuardHelper()
+  if (!helper || !fs.existsSync(helper)) return
+  try {
+    guardChild = spawnChild(helper, [], { stdio: ['ignore', 'pipe', 'ignore'] })
+    let buf = ''
+    guardChild.stdout?.on('data', (chunk: Buffer) => {
+      buf += chunk.toString()
+      const lines = buf.split('\n')
+      buf = lines.pop() || ''
+      for (const line of lines) {
+        const s = line.trim()
+        if (s === 'READY') guardLog('免授权极速守卫：READY（无需辅助功能授权）')
+        if (s.startsWith('SELFTEST_OK|')) guardLog(`免授权极速守卫：自测通过，访达自动化可用，当前窗口数=${s.split('|')[1]}`)
+        if (s.startsWith('SELFTEST_ERR|')) guardLog(`免授权极速守卫：自测失败 ${s}`)
+        if (s.startsWith('SELFTEST_PID|')) guardLog(`免授权极速守卫：${s}`)
+        if (s.startsWith('SELFTEST_DETECT|')) guardLog(`免授权极速守卫：${s}`)
+        // 新守卫在进程内已完成「读路径 + 关窗」（~10ms），这里直接转接，
+        // 绝不能再走 redirectFromFinder 的慢速 osascript（那正是闪现元凶）。
+        if (s.startsWith('FRONT|')) {
+          // 第一时间置 busy，彻底挡住慢速 poll 抢先关窗造成闪现
+          guardBusyUntil = Date.now() + 1500
+          const parts = s.split('|')
+          const p = parts[1] || ''
+          const sel = parts[2] || ''
+          const remaining = parts[3] ?? '?'
+          const closeErr = parts[4] || ''
+          guardLog(`免授权极速守卫：接管 FRONT path=${p} 选中=${sel || '(无)'} 关窗后剩余=${remaining}${closeErr ? ' 关窗错误=' + closeErr : ''}`)
+          if (p) {
+            applyFinderFront({ path: p, selected: sel }, 'fast')
+          } else {
+            // 废纸篓窗口 target 偶尔读不到路径，直接开星云废纸篓兜底
+            openNebulaTrash()
+          }
+        }
+        if (s.startsWith('ERR|')) guardLog(`免授权极速守卫：${s}`)
+      }
+    })
+    guardChild.on('error', () => { guardChild = null })
+    // 守卫意外退出时自动重启（macOS 偶发杀后台 helper）
+    guardChild.on('exit', () => {
+      guardChild = null
+      if (isGuardEnabled()) setTimeout(() => startFinderGuard(), 1200)
+    })
+  } catch { guardChild = null }
+
+  // 低频轮询兜底：仅覆盖「事前拦截未建成 + 事后 helper 恰好漏检」的边缘情况。
+  // 关键：间隔拉到 1200ms，且每次先看 guardBusyUntil——毫秒级 helper 一旦命中
+  // 会把 busy 窗口设为 1200ms，poll 在此期间直接跳过，绝不抢在 helper 前面
+  // 用慢速 osascript 关窗（那正是用户看到访达闪现的元凶）。
+  if (!guardPollTimer) {
+    guardPollTimer = setInterval(() => {
+      if (Date.now() < guardBusyUntil) return
+      // 事后极速 helper 进程存活时，完全交给它（12ms 检测 + 进程内脚本 ~10ms）。
+      // 慢速 poll（osascript ~246ms）只要先命中一次，就会让访达闪现——哪怕 helper
+      // 18ms 后到也被去重挡掉。所以只要 helper 活着，poll 一律不做事后补救。
+      // 只有 helper 进程意外退出、尚未重启的空窗期，poll 才作为兜底。
+      if (guardChild && !guardChild.killed) return
+      redirectFromFinder()
+    }, 1200)
+    guardPollTimer.unref?.()
+  }
+}
+
+function stopFinderGuard() {
+  try { guardChild?.kill() } catch { /* ignore */ }
+  guardChild = null
+  if (guardPollTimer) { clearInterval(guardPollTimer); guardPollTimer = null }
+}
+
+ipcMain.handle('finder:guardEnabled', wrap(() => isGuardEnabled()))
+ipcMain.handle('finder:setGuard', wrap((enabled: boolean) => {
+  fs.mkdirSync(app.getPath('userData'), { recursive: true })
+  fs.writeFileSync(path.join(app.getPath('userData'), 'finder-guard.json'), JSON.stringify({ enabled }), 'utf8')
+  guardEnabledCache = enabled
+  if (enabled) { startFinderGuard(); startTrashTap() } else { stopFinderGuard(); stopTrashTap() }
+  return enabled
+}))
+ipcMain.handle('finder:automationStatus', wrap(() => finderAutomationStatus()))
+ipcMain.handle('finder:accessibilityStatus', wrap(() => accessibilityStatus()))
+ipcMain.handle('finder:requestAccessibility', wrap(() => requestAccessibility()))
 
 function createWindow() {
   // 初始窗口按屏幕可用区域自适应，尽量铺满且完整可见（不超出菜单栏/程序坞）
@@ -416,10 +1108,33 @@ function createWindow() {
   })
 
   // 整体界面缩放：字号、间距、图标同步放大，避免只改 CSS 字号导致布局错位
+  // 渲染进程真正挂载完所有 IPC 监听器后发来的就绪信号。只有此时 flush 待转接
+  // 队列才不会丢事件——did-finish-load 只代表 HTML 加载完，React useEffect 尚未执行，
+  // 那时 send 的 app:redirectFromFinder/openPaths 会因为没有监听器而静默丢弃。
+  win.webContents.on('ipc-message', (_e, channel) => {
+    if (channel === 'renderer:ready') {
+      guardLog('渲染进程就绪（renderer:ready），flush 待转接队列')
+      flushOpenPaths()
+    }
+  })
+
   win.webContents.on('did-finish-load', () => {
     if (!win.isDestroyed()) win.webContents.setZoomFactor(1.25)
-    flushOpenPaths()
+    // 兜底：若 renderer:ready 因任何原因丢失，延迟 1.2s 再 flush 一次，
+    // 确保待转接队列不会永久卡住（正常路径由 renderer:ready 立即 flush）。
+    setTimeout(() => { if (!win.isDestroyed()) flushOpenPaths() }, 1200)
     watchVolumes()
+    watchDownloads()
+    if (isGuardEnabled()) {
+      // 零闪现的第一道防线立即就位（只是 spawn 一个已编译好的 helper）；
+      // 事后守卫 + 辅助功能轮询推迟到首屏绘制后，避免和 React 挂载抢 CPU。
+      // 即使这 250ms 内点废纸篓，whenReady 里启动的透明 Dock 层也已完成拦截。
+      startTrashTap()
+      setTimeout(() => {
+        startFinderGuard()
+        startAccessibilityPolling()
+      }, 250)
+    }
   })
 }
 
@@ -440,8 +1155,11 @@ function applyDockIcon() {
 
 app.whenReady().then(() => {
   applyDockIcon()
-
-
+  // 零授权透明拦截层：必须在任何访达窗口出现前就位
+  startDockOverlay()
+  // 先建窗口再收请求：冷启动时 argv/open-file 带来的路径要能立刻转发到界面。
+  // 守卫会触发「控制访达」授权弹窗，放在窗口加载后启动，避免阻塞首屏。
+  createWindow()
 
   // 冷启动：从 argv 收集外部传入的文件夹路径（跳过 electron 可执行与 app 路径等）
   // 生产模式下 argv 形如 [Electron, /path/to/NebulaFinder.app, /目标文件夹]
@@ -451,8 +1169,6 @@ app.whenReady().then(() => {
     if (arg.endsWith('.app')) continue
     if (fs.existsSync(arg)) queueOpenPath(arg)
   }
-
-  createWindow()
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
@@ -460,6 +1176,10 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
+})
+
+app.on('before-quit', () => {
+  stopDockOverlay()
 })
 
 /* ------------------------------------------------------------------ */
@@ -475,9 +1195,27 @@ ipcMain.handle('window:maximize', (e) => {
 ipcMain.handle('window:close', (e) => BrowserWindow.fromWebContents(e.sender)?.close())
 ipcMain.handle('window:isMaximized', (e) => !!BrowserWindow.fromWebContents(e.sender)?.isMaximized())
 // 新建独立窗口（Ctrl+N）：可指定初始目录
-ipcMain.handle('window:new', wrap((p?: string) => {
-  if (p && fs.existsSync(p)) queueOpenPath(p)
+ipcMain.handle('window:new', wrap((p?: string, x?: number, y?: number) => {
+  guardLog(`[新窗口] window:new p=${p || '(none)'} x=${x} y=${y}`)
+  // 先建窗口：queueOpenPath 会立即 flushOpenPaths，而 flush 只发给 mainWindow。
+  // 必须先让新窗口成为 mainWindow，路径才会进入新窗口而不是当前窗口。
+  // 新窗口首屏加载中时 flush 会被跳过，路径留在队列里，renderer:ready 后再送达。
   createWindow()
+  // 拖动标签脱出时（带坐标参数），把新窗口放到鼠标释放处（Windows 行为）。
+  // 关键：绝不用渲染层传来的 screenX/Y——macOS Chromium 的 DragEvent 坐标不可靠，
+  // 拖出窗口后常为 0 或负值，会把窗口定位到屏幕外。改用系统级 getCursorScreenPoint()
+  // 直接读拖放结束时的真实鼠标位置，再 clamp 到屏幕可用区。
+  if (Number.isFinite(x) && Number.isFinite(y) && mainWindow && !mainWindow.isDestroyed()) {
+    const cursor = screen.getCursorScreenPoint()
+    const area = screen.getDisplayMatching({ x: cursor.x, y: cursor.y, width: 1, height: 1 }).workArea
+    const bw = Math.min(1600, area.width - 40)
+    const bh = Math.max(560, Math.min(1040, area.height - 80))
+    const px = Math.max(area.x, Math.min(cursor.x - 80, area.x + area.width - bw))
+    const py = Math.max(area.y, Math.min(cursor.y - 20, area.y + area.height - bh))
+    guardLog(`[window:new] cursor=${cursor.x},${cursor.y} area=${area.x},${area.y},${area.width},${area.height} -> setBounds ${Math.round(px)},${Math.round(py)}`)
+    mainWindow.setBounds({ x: Math.round(px), y: Math.round(py), width: bw, height: bh })
+  }
+  if (p && fs.existsSync(p)) queueOpenPath(p)
   return true
 }))
 
@@ -496,7 +1234,7 @@ export interface DriveInfo {
   ejectable: boolean
 }
 
-/** 读取 macOS 磁盘属性，判断该挂载点是否允许弹出 */
+/** 读取 macOS 磁盘属性，判断该挂载点是否允许弹出（同步版仅用于弹出前的再次确认） */
 function isEjectable(mount: string): boolean {
   try {
     const xml = execFileSync('diskutil', ['info', '-plist', mount], {
@@ -506,6 +1244,23 @@ function isEjectable(mount: string): boolean {
   } catch {
     return false
   }
+}
+
+/* 启动/刷新磁盘列表时用异步 + 并发查询 Ejectable。
+   旧实现每个卷都同步跑一次 diskutil（最多 2 秒），插了几个盘首屏就会明显卡住。 */
+const ejectableCache = new Map<string, { at: number; value: boolean }>()
+function isEjectableAsync(mount: string): Promise<boolean> {
+  const cached = ejectableCache.get(mount)
+  if (cached && Date.now() - cached.at < 10_000) return Promise.resolve(cached.value)
+  return new Promise((resolve) => {
+    execFile('diskutil', ['info', '-plist', mount], {
+      timeout: 3000, maxBuffer: 1024 * 1024,
+    }, (err, stdout) => {
+      const value = !err && /<key>Ejectable<\/key>\s*<true\s*\/>/.test(`${stdout || ''}`)
+      ejectableCache.set(mount, { at: Date.now(), value })
+      resolve(value)
+    })
+  })
 }
 
 async function statfsViaDf(mount: string): Promise<{ total: number; used: number; free: number } | null> {
@@ -554,11 +1309,10 @@ ipcMain.handle(
       /* ignore */
     }
 
-    const drives: DriveInfo[] = []
+    const candidates: Array<{ mount: typeof mounts[number]; info: { total: number; used: number; free: number } }> = []
     for (const m of mounts) {
-      let info = statSync(m.path) || (await statfsViaDf(m.path))
-      if (!info) continue
-      if (info.total < 1024 * 1024 * 50) continue // 过滤极小的伪卷
+      const info = statSync(m.path) || (await statfsViaDf(m.path))
+      if (!info || info.total < 1024 * 1024 * 50) continue // 过滤极小的伪卷
       try {
         const st = fs.statSync(m.path)
         const key = `${st.dev}`
@@ -567,17 +1321,18 @@ ipcMain.handle(
       } catch {
         /* ignore */
       }
-      drives.push({
-        id: m.path,
-        name: m.name,
-        path: m.path,
-        total: info.total,
-        used: info.used,
-        free: info.free,
-        kind: m.kind,
-        ejectable: m.kind === 'volume' && isEjectable(m.path),
-      })
+      candidates.push({ mount: m, info })
     }
+    const drives = await Promise.all(candidates.map(async ({ mount: m, info }) => ({
+      id: m.path,
+      name: m.name,
+      path: m.path,
+      total: info.total,
+      used: info.used,
+      free: info.free,
+      kind: m.kind,
+      ejectable: m.kind === 'volume' && await isEjectableAsync(m.path),
+    })))
     return drives
   }),
 )
@@ -642,7 +1397,8 @@ function friendlyEjectError(raw: string): string {
  */
 ipcMain.handle(
   'system:eject',
-  wrap(async (mountPath: string): Promise<boolean> => {
+  wrapMutating(async (mountPath: string): Promise<boolean> => {
+    ejectableCache.clear()
     if (typeof mountPath !== 'string' || !mountPath.startsWith('/Volumes/')) {
       throw new Error('只能弹出外接磁盘')
     }
@@ -741,10 +1497,76 @@ ipcMain.handle(
   }),
 )
 
-// 废纸篓 ~/.Trash 受 macOS TCC 保护，需「完全磁盘访问权限」才能读取。
+/* 废纸篓读取：绝不直接 readdir（~/.Trash 与外置卷 .Trashes 受 TCC 保护，
+   macOS 27 的「完全磁盘访问权限」弹窗只给「取消」，用户根本授不上）。
+   改为让访达用自己已有的系统权限列举废纸篓。主 App 已持有访达自动化授权
+   （守卫 SELFTEST_OK 已证明），helper 作为其子进程继承同一 responsible process。
+   此方式不弹任何新授权、不打开访达窗口，也不要求「完全磁盘访问权限」。 */
+interface TrashListResult { entries: FileEntry[] | null; error?: string }
+let trashListCache: { at: number; result: TrashListResult } | null = null
+
+function listTrashViaFinder(force = false): TrashListResult {
+  const now = Date.now()
+  if (!force && trashListCache && now - trashListCache.at < 900) return trashListCache.result
+  const result: TrashListResult = { entries: null }
+  try {
+    const helper = finderGuardHelper()
+    if (!helper || !fs.existsSync(helper)) throw new Error('缺少访达桥接程序')
+    // 必须把所有卷的废纸篓真实路径传给访达：Finder 的 `trash` 只覆盖启动卷，
+    // 用户截图里的文件大多在 Data 盘 .Trashes/501，单问 `trash` 会得到 0 项。
+    const out = execFileSync(helper, ['--list-trash', ...allTrashDirs()], {
+      encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    if (out.startsWith('ERR|')) throw new Error(out.slice(4).trim() || '访达自动化被拒绝')
+    for (const l of out.split('\n')) {
+      if (l.startsWith('TRASH_DEBUG|')) guardLog(`[废纸篓] ${l}`)
+    }
+    const a = out.indexOf('TRASH_ITEMS_BEGIN')
+    const b = out.indexOf('TRASH_ITEMS_END')
+    if (a < 0 || b < 0) throw new Error('访达未返回废纸篓清单')
+    const body = out.slice(a + 'TRASH_ITEMS_BEGIN'.length, b).trim()
+    const entries: FileEntry[] = []
+    const seen = new Set<string>()
+    for (const line of body.split('\n')) {
+      if (!line.trim()) continue
+      const f = line.split('\t')
+      const p = f[0] || ''
+      const name = f[1] || path.basename(p)
+      if (!p || seen.has(p)) continue
+      if (name.startsWith('.')) continue // Finder 隐藏项不展示
+      seen.add(p)
+      const cls = (f[4] || '').toLowerCase()
+      const isDir = cls === 'folder' || cls === 'disk' || cls === 'application file'
+      const isApp = name.toLowerCase().endsWith('.app')
+      entries.push({
+        name,
+        path: p,
+        isDirectory: isDir,
+        isSymlink: cls === 'alias file',
+        size: Number.isFinite(Number(f[2])) ? Number(f[2]) : 0,
+        mtime: Number.isFinite(Number(f[3])) ? Number(f[3]) * 1000 : 0,
+        ext: (!isDir || isApp) ? path.extname(name).toLowerCase().slice(1) : '',
+      })
+    }
+    result.entries = entries
+  } catch (e: any) {
+    result.error = String(e?.stderr?.toString?.() || e?.message || e || '未知错误')
+    guardLog(`[废纸篓] 访达桥接失败：${result.error}`)
+  }
+  trashListCache = { at: now, result }
+  return result
+}
+
+// 废纸篓 ~/.Trash / .Trashes 受 macOS TCC 保护，需「完全磁盘访问权限」才能读取。
 // 这里做真实探测而非猜测：能列举即视为已授权。
 ipcMain.handle('system:trashAccess', wrap((trashPath?: string) => {
-  const targets = trashPath ? [trashPath] : allTrashDirs()
+  // 废纸篓是跨卷聚合视图（~/.Trash + 每个卷的 .Trashes/<uid>）。
+  // 只要用户查看的是废纸篓，就必须检查「所有」卷的废纸篓：主废纸篓可读、
+  // 但 Data 盘等外置卷报 EPERM 时，聚合视图会静默少显示内容（看起来像空）。
+  // 因此检测目标始终是 allTrashDirs()，而不是只看传入的当前目录。
+  // 只有明确传入一个「非废纸篓」路径时，才检测该单一路径（兼容旧调用）。
+  const isTrash = !!trashPath && isTrashDir(trashPath)
+  const targets = (!trashPath || isTrash) ? allTrashDirs() : [trashPath!]
   for (const target of targets) {
     try { fs.readdirSync(target) }
     catch (e: any) {
@@ -752,6 +1574,7 @@ ipcMain.handle('system:trashAccess', wrap((trashPath?: string) => {
         readable: false,
         path: target,
         reason: String(e?.code || e?.message || 'EPERM'),
+        blockedPath: target,
       }
     }
   }
@@ -761,6 +1584,12 @@ ipcMain.handle('system:trashAccess', wrap((trashPath?: string) => {
 // 打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」面板，
 // 用户把星云文件加进去后需重启 App 才会生效。
 ipcMain.handle('system:openFullDiskAccess', wrap(() => {
+  // 先隐藏星云文件所有窗口：macOS 的「完全磁盘访问权限」警告框左下角有
+  // 「打开完全磁盘访问权限」按钮，若被 App 自己的弹窗压住，用户只能看到
+  // 右下角「取消」，就会以为无法授权。隐藏窗口后按钮完整露出。
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (!w.isDestroyed()) w.hide()
+  }
   const urls = [
     'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles',
     'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles',
@@ -855,45 +1684,91 @@ interface FileEntry {
   ext: string
 }
 
+/* 目录列表缓存 + 异步 stat。
+   旧实现用 readdirSync + 每项 statSync，几千项目录会把 Electron 主进程整个阻塞，
+   窗口拖动、菜单、其它 IPC 全部卡住；现在改为 fs.promises（线程池）并缓存 1.5 秒，
+   来回切换目录/撤销后可即时返回，同时文件操作会主动使缓存失效。 */
+let fsCacheVersion = 0
+const dirListCache = new Map<string, { at: number; version: number; entries: FileEntry[] }>()
+const LIST_CACHE_TTL = 1500
+function invalidateDirCache() {
+  fsCacheVersion++
+  dirListCache.clear()
+}
+
+/** 文件变更后让目录缓存立即失效，避免刷新回来还是旧列表 */
+function wrapMutating<T>(fn: (...args: any[]) => T | Promise<T>) {
+  return wrap(async (...args: any[]) => {
+    const data = await fn(...args)
+    invalidateDirCache()
+    return data
+  })
+}
+
+async function readDirEntries(d: string, showHidden: boolean): Promise<FileEntry[]> {
+  let ents: fs.Dirent[]
+  try {
+    ents = await fs.promises.readdir(d, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const out: FileEntry[] = []
+  let cursor = 0
+  // 并发受控：既不阻塞主进程，也不会一次开几千个 stat 把线程池打满
+  const workers = Array.from({ length: Math.min(24, Math.max(1, ents.length)) }, async () => {
+    while (cursor < ents.length) {
+      const e = ents[cursor++]
+      if (!showHidden && e.name.startsWith('.')) continue
+      // 系统根目录 / 下的 Volumes 是挂载点，原生访达不显示它（各卷已在侧边栏列出）。
+      if (d === '/' && e.name === 'Volumes') continue
+      const full = path.join(d, e.name)
+      let size = 0
+      let mtime = 0
+      let isDir = e.isDirectory()
+      const isSymlink = e.isSymbolicLink()
+      try {
+        const st = await fs.promises.stat(full)
+        size = st.size
+        mtime = st.mtimeMs
+        if (isSymlink) isDir = st.isDirectory()
+      } catch {
+        /* ignore broken symlink */
+      }
+      // .app 是 bundle 目录，但应视为"应用程序"而非普通文件夹：保留 ext 供界面识别。
+      const isApp = isDir && e.name.toLowerCase().endsWith('.app')
+      out.push({
+        name: e.name,
+        path: full,
+        isDirectory: isDir,
+        isSymlink,
+        size,
+        mtime,
+        ext: (!isDir || isApp) ? path.extname(e.name).toLowerCase().slice(1) : '',
+      })
+    }
+  })
+  await Promise.all(workers)
+  return out
+}
+
 ipcMain.handle(
   'fs:list',
-  wrap((dir: string, showHidden = false): FileEntry[] => {
+  wrap(async (dir: string, showHidden = false): Promise<FileEntry[]> => {
+    const key = `${dir}::${showHidden}`
+    const cached = dirListCache.get(key)
+    if (cached && cached.version === fsCacheVersion && Date.now() - cached.at < LIST_CACHE_TTL) {
+      return cached.entries
+    }
     // 废纸篓跨卷聚合：Windows 回收站和 macOS Finder 都把所有卷的已删除项放在同一视图
     const dirs = isTrashDir(dir) ? allTrashDirs() : [dir]
-    const out: FileEntry[] = []
-    for (const d of dirs) {
-      let ents: fs.Dirent[] = []
-      try { ents = fs.readdirSync(d, { withFileTypes: true }) } catch { continue }
-      for (const e of ents) {
-        if (!showHidden && e.name.startsWith('.')) continue
-        const full = path.join(d, e.name)
-        let size = 0
-        let mtime = 0
-        let isDir = e.isDirectory()
-        let isSymlink = e.isSymbolicLink()
-        try {
-          const st = fs.statSync(full)
-          size = st.size
-          mtime = st.mtimeMs
-          if (isSymlink) isDir = st.isDirectory()
-        } catch {
-          /* ignore broken symlink */
-        }
-        out.push({
-          name: e.name,
-          path: full,
-          isDirectory: isDir,
-          isSymlink,
-          size,
-          mtime,
-          ext: isDir ? '' : path.extname(e.name).toLowerCase().slice(1),
-        })
-      }
-    }
+    const groups = await Promise.all(dirs.map((d) => readDirEntries(d, showHidden)))
+    const out = groups.flat()
     out.sort((a, b) => {
       if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1
       return a.name.localeCompare(b.name, 'zh-CN', { numeric: true })
     })
+    if (dirListCache.size > 240) dirListCache.clear()
+    dirListCache.set(key, { at: Date.now(), version: fsCacheVersion, entries: out })
     return out
   }),
 )
@@ -905,23 +1780,26 @@ interface SearchResult extends FileEntry {
 }
 ipcMain.handle(
   'fs:search',
-  wrap((root: string, query: string, maxResults = 400): SearchResult[] => {
+  wrap(async (root: string, query: string, maxResults = 400): Promise<SearchResult[]> => {
     const q = query.trim().toLowerCase()
     const out: SearchResult[] = []
     if (!q || !root || root === '__this_pc__') return out
     const MAX_DEPTH = 12
     const visited = new Set<string>()
-    const walk = (dir: string, depth: number) => {
+    let scannedDirs = 0
+    const walk = async (dir: string, depth: number): Promise<void> => {
       if (out.length >= maxResults || depth > MAX_DEPTH) return
       let ents: fs.Dirent[] = []
-      try { ents = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
+      try { ents = await fs.promises.readdir(dir, { withFileTypes: true }) } catch { return }
+      // 每扫 40 个目录让出一次事件循环，输入搜索词时界面仍可响应
+      if (++scannedDirs % 40 === 0) await new Promise((r) => setImmediate(r))
       for (const e of ents) {
         if (out.length >= maxResults) break
         const full = path.join(dir, e.name)
         if (e.name.toLowerCase().includes(q)) {
           let size = 0, mtime = 0, isDir = e.isDirectory(), isLink = e.isSymbolicLink()
           try {
-            const st = fs.statSync(full)
+            const st = await fs.promises.stat(full)
             size = st.size; mtime = st.mtimeMs
             if (isLink) isDir = st.isDirectory()
           } catch { /* ignore */ }
@@ -938,17 +1816,17 @@ ipcMain.handle(
         if (!e.isDirectory() && !e.isSymbolicLink()) continue
         const full = path.join(dir, e.name)
         let real = full
-        try { real = fs.realpathSync(full) } catch { continue }
+        try { real = await fs.promises.realpath(full) } catch { continue }
         if (visited.has(real)) continue
         visited.add(real)
         let isDir = e.isDirectory()
         if (e.isSymbolicLink()) {
-          try { isDir = fs.statSync(full).isDirectory() } catch { continue }
+          try { isDir = (await fs.promises.stat(full)).isDirectory() } catch { continue }
         }
-        if (isDir) walk(full, depth + 1)
+        if (isDir) await walk(full, depth + 1)
       }
     }
-    walk(root, 0)
+    await walk(root, 0)
     return out
   }),
 )
@@ -956,7 +1834,7 @@ ipcMain.handle(
 ipcMain.handle('fs:exists', wrap((p: string) => fs.existsSync(p)))
 
 // Windows 资源管理器「创建快捷方式」：在 macOS 上以符号链接实现
-ipcMain.handle('fs:shortcut', wrap((p: string) => {
+ipcMain.handle('fs:shortcut', wrapMutating((p: string) => {
   const dir = path.dirname(p)
   const base = path.basename(p)
   let target = path.join(dir, `快捷方式 ${base}`)
@@ -968,7 +1846,7 @@ ipcMain.handle('fs:shortcut', wrap((p: string) => {
 
 ipcMain.handle(
   'fs:mkdir',
-  wrap((parent: string, name: string) => {
+  wrapMutating((parent: string, name: string) => {
     const target = path.join(parent, name)
     fs.mkdirSync(target, { recursive: false })
     return target
@@ -977,7 +1855,7 @@ ipcMain.handle(
 
 ipcMain.handle(
   'fs:rename',
-  wrap((oldPath: string, newName: string) => {
+  wrapMutating((oldPath: string, newName: string) => {
     const target = path.join(path.dirname(oldPath), newName)
     if (target !== oldPath && fs.existsSync(target)) throw new Error('同名文件或文件夹已存在')
     fs.renameSync(oldPath, target)
@@ -987,7 +1865,7 @@ ipcMain.handle(
 
 /* 记录「原路径 → 废纸篓内路径」，供 Ctrl+Z 撤销删除时把正确的废纸篓项交还 Finder 还原 */
 const trashMap = new Map<string, string>()
-ipcMain.handle('fs:trash', wrap(async (paths: string[]) => {
+ipcMain.handle('fs:trash', wrapMutating(async (paths: string[]) => {
   for (const p of paths) {
     await shell.trashItem(p)
     // 在废纸篓里定位刚移入的同名项，记录映射（Finder 还原需要废纸篓内的实际路径）
@@ -1008,7 +1886,7 @@ ipcMain.handle('fs:trash', wrap(async (paths: string[]) => {
 }))
 
 // 撤销删除：把最近移入废纸篓的项还原。传入原路径，内部换算成废纸篓路径交给 Finder。
-ipcMain.handle('fs:undoTrash', wrap(async (originals: string[]) => {
+ipcMain.handle('fs:undoTrash', wrapMutating(async (originals: string[]) => {
   const restored: string[] = []
   for (const original of originals) {
     // 从映射里反查废纸篓路径
@@ -1054,7 +1932,7 @@ async function forceRemove(p: string): Promise<void> {
   if (fs.existsSync(p)) throw err || new Error(`无法删除：${p}`)
 }
 
-ipcMain.handle('fs:deletePermanently', wrap(async (paths: string[]) => {
+ipcMain.handle('fs:deletePermanently', wrapMutating(async (paths: string[]) => {
   const failed: string[] = []
   for (const p of paths) {
     try { await forceRemove(p) }
@@ -1068,7 +1946,7 @@ ipcMain.handle('fs:deletePermanently', wrap(async (paths: string[]) => {
 
 /* 清空废纸篓：同时清除启动卷 ~/.Trash 与所有外置卷 .Trashes/<uid> 下的内容（含隐藏项），
    与 Windows「回收站」和 macOS Finder「清空废纸篓」一样跨卷生效，废纸篓目录本身保留。 */
-ipcMain.handle('fs:emptyTrash', wrap(async () => {
+ipcMain.handle('fs:emptyTrash', wrapMutating(async () => {
   const failed: string[] = []
   for (const trash of allTrashDirs()) {
     let entries: string[] = []
@@ -1093,7 +1971,7 @@ function runAppleScript(script: string): Promise<string> {
     })
   })
 }
-ipcMain.handle('fs:trashRestore', wrap(async (paths: string[]) => {
+ipcMain.handle('fs:trashRestore', wrapMutating(async (paths: string[]) => {
   const results: string[] = []
   for (const p of paths) {
     // Finder 的 POSIX file 需要转义双引号与反斜杠
@@ -1115,12 +1993,12 @@ ipcMain.handle('fs:checkConflicts', wrap((sources: string[], destDir: string) =>
     .filter((name) => fs.existsSync(path.join(destDir, name)))
 }))
 
-ipcMain.handle('fs:copy', wrap(async (sources: string[], destDir: string) => {
+ipcMain.handle('fs:copy', wrapMutating(async (sources: string[], destDir: string) => {
   for (const src of sources) await copyRecursive(src, path.join(destDir, path.basename(src)))
   return true
 }))
 
-ipcMain.handle('fs:move', wrap(async (sources: string[], destDir: string) => {
+ipcMain.handle('fs:move', wrapMutating(async (sources: string[], destDir: string) => {
   for (const src of sources) {
     const dest = path.join(destDir, path.basename(src))
     try {
@@ -1159,6 +2037,27 @@ ipcMain.handle('fs:open', wrap(async (p: string) => {
 ipcMain.handle('fs:reveal', wrap((p: string) => {
   shell.showItemInFolder(p)
   return true
+}))
+
+/* macOS 原生空格预览（Quick Look）：调用系统 qlmanage -p，弹出的是 Finder 空格同款预览面板。
+   预览窗口关闭前 qlmanage 会一直运行，故用 spawn 分离进程，不阻塞主进程。 */
+ipcMain.handle('fs:quickLook', wrap((paths: string[]) => {
+  if (process.platform !== 'darwin' || !paths.length) return false
+  const valid = paths.filter((p) => {
+    try { return fs.existsSync(p) } catch { return false }
+  }).slice(0, 8) // 全选大量文件时避免一次拉起过多 qlmanage 进程拖垮系统
+  if (!valid.length) return false
+  try {
+    const child = spawnChild('/usr/bin/qlmanage', ['-p', ...valid], {
+      stdio: 'ignore',
+      detached: true,
+    })
+    child.on('error', () => undefined)
+    child.unref()
+    return true
+  } catch {
+    return false
+  }
 }))
 
 ipcMain.handle('fs:chooseFolder', wrap(async () => {
@@ -1240,7 +2139,8 @@ ipcMain.handle('fs:setDefaultApp', wrap(async (p: string, appName: string) => {
   const args = [p, bundleId]
   if (explicitUTI) args.push(explicitUTI)
   return new Promise<{ uti: string; bundleId: string }>((resolve, reject) => {
-    execFile(helper, args, { timeout: 10000 }, (err, stdout, stderr) => {
+    // setDefaultApplication 会弹系统授权框，需用户点击确认，超时必须放宽到 2 分钟
+    execFile(helper, args, { timeout: 120000 }, (err, stdout, stderr) => {
       const text = `${stdout || ''}${stderr || ''}`.trim()
       if (err && !text.startsWith('OK')) {
         reject(new Error(text || err.message || '设置失败'))
@@ -1299,7 +2199,7 @@ ipcMain.handle('fs:extract', wrap(async (archive: string, destDir: string) => {
 }))
 
 // 新建指定类型的文件（Office 文档会生成合法格式）
-ipcMain.handle('fs:newFile', wrap((parent: string, name: string, kind: string) => {
+ipcMain.handle('fs:newFile', wrapMutating((parent: string, name: string, kind: string) => {
   return createNewFile(parent, name, kind)
 }))
 
@@ -1341,6 +2241,37 @@ ipcMain.handle('fs:preview', wrap((p: string, ext: string) => {
     return { kind: 'pdf' as const, data: p }
   }
   return { kind: 'none' as const }
+}))
+
+/* 缩略图专用接口：在主进程直接缩放，避免把整张原图 base64 传到渲染进程。
+   大图目录里这是响应速度的关键——旧实现每张图都全文读取 + 跨进程传几 MB。 */
+const thumbnailCache = new Map<string, string>()
+ipcMain.handle('fs:thumb', wrap(async (p: string, ext: string, px = 96): Promise<string> => {
+  const key = `${p}::${px}`
+  const cached = thumbnailCache.get(key)
+  if (cached !== undefined) return cached
+  let url = ''
+  try {
+    const img = nativeImage.createFromPath(p)
+    if (!img.isEmpty()) {
+      const scaled = img.resize({ width: px, height: px, quality: 'good' })
+      url = `data:image/png;base64,${scaled.toPNG().toString('base64')}`
+    }
+  } catch { /* 不支持的格式走下面的兜底 */ }
+  if (!url) {
+    try {
+      const st = fs.statSync(p)
+      const imageExts = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'heic'])
+      if (st.isFile() && imageExts.has(ext) && st.size <= 8 * 1024 * 1024) {
+        const data = fs.readFileSync(p).toString('base64')
+        const mime = ext === 'jpg' ? 'jpeg' : ext
+        url = `data:image/${mime};base64,${data}`
+      }
+    } catch { /* 回退到内置图标 */ }
+  }
+  if (thumbnailCache.size > 400) thumbnailCache.clear()
+  thumbnailCache.set(key, url)
+  return url
 }))
 
 /* 真实文件图标：.app 等返回 data URL，失败返回空串让前端回退到内置图标 */

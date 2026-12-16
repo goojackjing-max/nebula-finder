@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import {
   FileText, FileImage, FileVideo2, FileAudio2, FileArchive, FileCode2,
   FileSpreadsheet, FileType2, File as FileGeneric,
@@ -103,10 +103,26 @@ export default function FileIcon({ entry, size = 44, selected = false }: { entry
   const cacheKey = `${entry.path}::${px}`
   const [realIcon, setRealIcon] = useState<string>(() => realIconCache.get(cacheKey) ?? '')
   const useThumb = wantsThumb(entry)
-  const [thumb, setThumb] = useState<string>(() => thumbCache.get(entry.path) ?? '')
+  const thumbKey = `${entry.path}::${px}`
+  const [thumb, setThumb] = useState<string>(() => thumbCache.get(thumbKey) ?? '')
+
+  // 只加载即将进入视口的图标/缩略图。成千上万个文件时不再一进目录就发起
+  // 上千次 IPC + Swift 图标请求，滚动到哪儿才加载到哪儿。
+  const hostRef = useRef<HTMLDivElement | null>(null)
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    if (!useReal && !useThumb) return
+    const el = hostRef.current
+    if (!el || typeof IntersectionObserver === 'undefined') { setVisible(true); return }
+    const io = new IntersectionObserver(([obs]) => {
+      if (obs.isIntersecting) { setVisible(true); io.disconnect() }
+    }, { rootMargin: '240px' })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [useReal, useThumb, entry.path])
 
   useEffect(() => {
-    if (!useReal) return
+    if (!useReal || !visible) return
     const cached = realIconCache.get(cacheKey)
     if (cached !== undefined) { setRealIcon(cached); return }
     let alive = true
@@ -120,26 +136,26 @@ export default function FileIcon({ entry, size = 44, selected = false }: { entry
         if (alive) setRealIcon('')
       })
     return () => { alive = false }
-  }, [useReal, cacheKey, entry.path, px])
+  }, [useReal, visible, cacheKey, entry.path, px])
 
   useEffect(() => {
-    if (!useThumb) return
-    const cached = thumbCache.get(entry.path)
+    if (!useThumb || !visible) return
+    const cached = thumbCache.get(thumbKey)
     if (cached !== undefined) { setThumb(cached); return }
     let alive = true
-    window.nebula.fs.preview(entry.path, entry.ext)
-      .then((r) => {
-        const url = r.kind === 'image' && r.data ? r.data : ''
-        thumbCache.set(entry.path, url)
+    // 主进程按 px 缩放后返回，避免整张原图跨进程传输
+    window.nebula.fs.thumb(entry.path, entry.ext, px)
+      .then((url) => {
+        thumbCache.set(thumbKey, url)
         if (alive) setThumb(url)
       })
-      .catch(() => { thumbCache.set(entry.path, ''); if (alive) setThumb('') })
+      .catch(() => { thumbCache.set(thumbKey, ''); if (alive) setThumb('') })
     return () => { alive = false }
-  }, [useThumb, entry.path, entry.ext])
+  }, [useThumb, visible, thumbKey, entry.path, entry.ext, px])
 
   if (useThumb && thumb) {
     return (
-      <div className="file-icon file-thumb" style={{ width: size, height: size }} aria-hidden>
+      <div ref={hostRef} className="file-icon file-thumb" style={{ width: size, height: size }} aria-hidden>
         <img src={thumb} width={size} height={size} style={{ display: 'block', width: '100%', height: '100%', objectFit: 'cover', borderRadius: 5 }} draggable={false} />
       </div>
     )
@@ -147,7 +163,7 @@ export default function FileIcon({ entry, size = 44, selected = false }: { entry
 
   if (useReal && realIcon) {
     return (
-      <div className="file-icon" style={{ width: size, height: size }} aria-hidden>
+      <div ref={hostRef} className="file-icon" style={{ width: size, height: size }} aria-hidden>
         <img src={realIcon} width={size} height={size} style={{ display: 'block', width: size, height: size, objectFit: 'contain' }} draggable={false} />
       </div>
     )
@@ -155,7 +171,7 @@ export default function FileIcon({ entry, size = 44, selected = false }: { entry
 
   if (entry.isDirectory) {
     return (
-      <div className="file-icon" style={{ width: size, height: size }} aria-hidden>
+      <div ref={hostRef} className="file-icon" style={{ width: size, height: size }} aria-hidden>
         <SolidFolder size={size} selected={selected} />
       </div>
     )
@@ -173,6 +189,7 @@ export default function FileIcon({ entry, size = 44, selected = false }: { entry
 
   return (
     <div
+      ref={hostRef}
       className="file-icon"
       style={{ width: size, height: size, color }}
       aria-hidden

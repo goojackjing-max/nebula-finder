@@ -1,6 +1,6 @@
 {
   "name": "nebula-finder",
-  "version": "2.0.0",
+  "version": "2.3.11",
   "description": "星云文件管理器 - 类 Windows 资源管理器风格的 macOS 文件管理器，带磁盘容量图示",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -39,8 +39,20 @@
       "icon": "assets/nebula.icns",
       "category": "public.app-category.utilities",
       "target": [
-        { "target": "dmg", "arch": ["x64", "arm64"] },
-        { "target": "zip", "arch": ["x64", "arm64"] }
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
       ],
       "identity": null,
       "hardenedRuntime": false,
@@ -55,23 +67,50 @@
             "CFBundleTypeName": "文件夹",
             "CFBundleTypeRole": "Viewer",
             "LSHandlerRank": "Alternate",
-            "LSItemContentTypes": ["public.folder", "com.apple.folder"]
+            "LSItemContentTypes": [
+              "public.folder",
+              "com.apple.folder"
+            ]
           },
           {
             "CFBundleTypeName": "磁盘宗卷",
             "CFBundleTypeRole": "Viewer",
             "LSHandlerRank": "Alternate",
-            "LSItemContentTypes": ["public.volume", "com.apple.volume"]
+            "LSItemContentTypes": [
+              "public.volume",
+              "com.apple.volume"
+            ]
+          },
+          {
+            "CFBundleTypeName": "所有文件",
+            "CFBundleTypeRole": "Viewer",
+            "LSHandlerRank": "Alternate",
+            "LSItemContentTypes": [
+              "public.data",
+              "public.content",
+              "public.item"
+            ]
           }
         ]
       }
     },
     "dmg": {
       "contents": [
-        { "x": 130, "y": 220 },
-        { "x": 410, "y": 220, "type": "link", "path": "/Applications" }
+        {
+          "x": 130,
+          "y": 220
+        },
+        {
+          "x": 410,
+          "y": 220,
+          "type": "link",
+          "path": "/Applications"
+        }
       ],
-      "window": { "width": 540, "height": 380 }
+      "window": {
+        "width": 540,
+        "height": 380
+      }
     }
   },
   "author": "Neo",

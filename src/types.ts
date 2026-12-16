@@ -109,19 +109,31 @@ export interface FinderStatus {
   macOSVersion: string
   autostart: boolean
   appBundle: string
+  /** 访达守卫：程序唤起访达时自动转到星云文件 */
+  guardEnabled: boolean
+  guardAuthorized: boolean
+  /** 辅助功能权限（Dock 废纸篓事前拦截所需） */
+  accessibilityAuthorized: boolean
+  /** 废纸篓事前拦截 helper 是否已启动 */
+  trashTapActive: boolean
 }
 
 declare global {
   interface Window {
     nebula: {
+      rendererReady?(): void
       onOpenPaths(cb: (paths: string[]) => void): () => void
+      onOpenFileRequest(cb: (reqs: { dir: string; select?: string }[]) => void): () => void
       onVolumesChanged(cb: () => void): () => void
+      onDownloadComplete(cb: (filePath: string) => void): () => void
+      onRedirectFromFinder(cb: (payload: { path: string; selected: string }) => void): () => void
+      onAccessibilityChanged(cb: (payload: { authorized: boolean }) => void): () => void
       window: {
         minimize(): Promise<void>
         maximize(): Promise<void>
         close(): Promise<void>
         isMaximized(): Promise<boolean>
-        newWindow(path?: string): Promise<boolean>
+        newWindow(path?: string, x?: number, y?: number): Promise<boolean>
       }
       system: {
         readClipboard(): Promise<string>
@@ -131,13 +143,21 @@ declare global {
         drives(): Promise<DriveInfo[]>
         eject(path: string): Promise<boolean>
         locations(): Promise<Locations>
-        trashAccess(trashPath?: string): Promise<{ readable: boolean; path: string; reason?: string }>
+        trashAccess(trashPath?: string): Promise<{ readable: boolean; path: string; reason?: string; blockedPath?: string }>
         openFullDiskAccess(): Promise<boolean>
         restart(): Promise<boolean>
         finderStatus(): Promise<FinderStatus>
         adoptFinder(): Promise<{ output: string; status: FinderStatus }>
         restoreFinder(): Promise<{ output: string; status: FinderStatus }>
         setFinderAutostart(enabled: boolean): Promise<boolean>
+        setDownloadWatch(enabled: boolean): Promise<boolean>
+        downloadWatchEnabled(): Promise<boolean>
+        finderGuardEnabled(): Promise<boolean>
+        setFinderGuard(enabled: boolean): Promise<boolean>
+        finderAutomationStatus(): Promise<{ authorized: boolean; error?: string }>
+        accessibilityStatus(): Promise<boolean>
+        requestAccessibility(): Promise<boolean>
+        logRendererError(message: string, stack?: string): void
         info(): Promise<{ version: string; platform: string; arch: string }>
       }
       fs: {
@@ -157,6 +177,7 @@ declare global {
         move(sources: string[], destDir: string): Promise<boolean>
         open(p: string): Promise<boolean>
         reveal(p: string): Promise<boolean>
+        quickLook(paths: string[]): Promise<boolean>
         chooseFolder(): Promise<string | null>
         openWith(p: string, appName: string): Promise<boolean>
         openTerminal(p: string): Promise<boolean>
@@ -165,6 +186,7 @@ declare global {
         newFile(parent: string, name: string, kind: string): Promise<string>
         stat(p: string): Promise<{ path: string; name: string; size: number; isDirectory: boolean; created: number; modified: number }>
         preview(p: string, ext: string): Promise<{ kind: 'none' | 'toolarge' | 'image' | 'text' | 'pdf'; data?: string }>
+        thumb(p: string, ext: string, px?: number): Promise<string>
         icon(p: string, px?: number): Promise<string>
         setDefaultApp(p: string, appName: string): Promise<{ uti: string; bundleId: string }>
       }

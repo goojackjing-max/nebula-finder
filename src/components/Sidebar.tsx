@@ -7,7 +7,7 @@ import {
 import type { DriveInfo, Locations } from '../types'
 import { THIS_PC } from '../types'
 import { formatDriveLabel } from '../utils'
-import { hasDragging } from '../dragState'
+import { isNebulaDrag } from '../dragState'
 
 interface Props {
   path: string
@@ -39,7 +39,7 @@ export default function Sidebar({ path, locations, drives, open, onNavigate, onD
   /* 通用放置目标事件：仅当有拖拽时进行，高亮当前项为落点 */
   const dropProps = (dest: string) => ({
     onDragOver: (e: React.DragEvent) => {
-      if (!hasDragging() || !dest) return
+      if (!isNebulaDrag(e.dataTransfer) || !dest) return
       e.preventDefault()
       e.stopPropagation()
       e.dataTransfer.dropEffect = 'move'
